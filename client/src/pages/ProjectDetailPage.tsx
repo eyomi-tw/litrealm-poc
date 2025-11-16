@@ -1,0 +1,710 @@
+import { useEffect, useState } from 'react';
+import { useParams, Link } from 'react-router-dom';
+import { useProjectStore } from '../stores/useProjectStore';
+import { agentApi } from '../services/api';
+
+export default function ProjectDetailPage() {
+  const { id } = useParams<{ id: string }>();
+  const {
+    currentProject,
+    chapters,
+    characters,
+    quests,
+    worldStates,
+    fetchProject,
+    fetchChapters,
+    fetchCharacters,
+    fetchQuests,
+    fetchWorldStates,
+    createChapter,
+    createCharacter,
+    createQuest,
+    createWorldState,
+  } = useProjectStore();
+
+  const [activeTab, setActiveTab] = useState<'chapters' | 'characters' | 'quests' | 'world' | 'ai'>('chapters');
+  const [aiMessage, setAiMessage] = useState('');
+  const [aiResponse, setAiResponse] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+
+  // World State modal state
+  const [showWorldStateModal, setShowWorldStateModal] = useState(false);
+  const [worldStateMode, setWorldStateMode] = useState<'manual' | 'ai'>('manual');
+  const [worldStateForm, setWorldStateForm] = useState({
+    name: '',
+    description: '',
+    locations: [{ name: '', description: '', type: '' }],
+    factions: [{ name: '', alignment: '', description: '' }],
+    timeline: [{ date: '', event: '', description: '' }],
+  });
+  const [aiWorldPrompt, setAiWorldPrompt] = useState('');
+  const [aiWorldLoading, setAiWorldLoading] = useState(false);
+
+  useEffect(() => {
+    if (id) {
+      fetchProject(id);
+      fetchChapters(id);
+      fetchCharacters(id);
+      fetchQuests(id);
+      fetchWorldStates(id);
+    }
+  }, [id]);
+
+  const handleAiChat = async () => {
+    if (!aiMessage.trim() || !id) return;
+    setAiLoading(true);
+    try {
+      const result = await agentApi.chat(aiMessage, { project_id: id });
+      setAiResponse(result.response);
+    } catch (error) {
+      console.error('AI chat error:', error);
+      setAiResponse('Error communicating with AI agent');
+    }
+    setAiLoading(false);
+  };
+
+  const handleCreateChapter = async () => {
+    if (!id) return;
+    const title = prompt('Chapter title:');
+    if (!title) return;
+    await createChapter({
+      project_id: id,
+      title,
+      content: '',
+      order: chapters.length,
+      summary: null,
+      word_count: 0,
+    });
+  };
+
+  const handleCreateCharacter = async () => {
+    if (!id) return;
+    const name = prompt('Character name:');
+    if (!name) return;
+    await createCharacter({
+      project_id: id,
+      name,
+      description: '',
+      level: 1,
+      class_name: 'Warrior',
+      stats: { strength: 10, intelligence: 10, agility: 10, vitality: 10 },
+      skills: [],
+      inventory: [],
+      personality_traits: '',
+    });
+  };
+
+  const handleCreateQuest = async () => {
+    if (!id) return;
+    const title = prompt('Quest title:');
+    if (!title) return;
+    await createQuest({
+      project_id: id,
+      title,
+      description: '',
+      objectives: [],
+      status: 'not_started',
+      rewards: {},
+      prerequisites: [],
+    });
+  };
+
+  const handleCreateWorldState = () => {
+    setShowWorldStateModal(true);
+    setWorldStateMode('manual');
+    setWorldStateForm({
+      name: '',
+      description: '',
+      locations: [{ name: '', description: '', type: '' }],
+      factions: [{ name: '', alignment: '', description: '' }],
+      timeline: [{ date: '', event: '', description: '' }],
+    });
+  };
+
+  const handleManualSubmit = async () => {
+    if (!id || !worldStateForm.name) return;
+    await createWorldState({
+      project_id: id,
+      name: worldStateForm.name,
+      description: worldStateForm.description,
+      locations: worldStateForm.locations.filter(loc => loc.name),
+      factions: worldStateForm.factions.filter(fac => fac.name),
+      timeline: worldStateForm.timeline.filter(evt => evt.event),
+      rules: {},
+      state_data: {},
+    });
+    setShowWorldStateModal(false);
+    fetchWorldStates(id);
+  };
+
+  const handleAiGenerate = async () => {
+    if (!id || !aiWorldPrompt.trim()) return;
+    setAiWorldLoading(true);
+    try {
+      const result = await agentApi.chat(
+        `Generate a detailed world state with the following requirements: ${aiWorldPrompt}.
+        Please provide a JSON response with this structure:
+        {
+          "name": "World name",
+          "description": "Detailed description",
+          "locations": [{"name": "Location name", "description": "Description", "type": "city/dungeon/wilderness/etc"}],
+          "factions": [{"name": "Faction name", "alignment": "alignment", "description": "Description"}],
+          "timeline": [{"date": "Year/Date", "event": "Event name", "description": "Description"}]
+        }`,
+        { project_id: id }
+      );
+
+      // Try to parse JSON from AI response
+      try {
+        const jsonMatch = result.response.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const worldData = JSON.parse(jsonMatch[0]);
+          await createWorldState({
+            project_id: id,
+            name: worldData.name || 'Generated World',
+            description: worldData.description || '',
+            locations: worldData.locations || [],
+            factions: worldData.factions || [],
+            timeline: worldData.timeline || [],
+            rules: {},
+            state_data: {},
+          });
+          setShowWorldStateModal(false);
+          fetchWorldStates(id);
+        } else {
+          alert('AI response was not in the expected format. Please try again or use manual mode.');
+        }
+      } catch (parseError) {
+        alert('Failed to parse AI response. Please try again or use manual mode.');
+      }
+    } catch (error) {
+      console.error('AI world generation error:', error);
+      alert('Error generating world with AI');
+    }
+    setAiWorldLoading(false);
+  };
+
+  const addLocation = () => {
+    setWorldStateForm({
+      ...worldStateForm,
+      locations: [...worldStateForm.locations, { name: '', description: '', type: '' }],
+    });
+  };
+
+  const addFaction = () => {
+    setWorldStateForm({
+      ...worldStateForm,
+      factions: [...worldStateForm.factions, { name: '', alignment: '', description: '' }],
+    });
+  };
+
+  const addTimelineEvent = () => {
+    setWorldStateForm({
+      ...worldStateForm,
+      timeline: [...worldStateForm.timeline, { date: '', event: '', description: '' }],
+    });
+  };
+
+  if (!currentProject) {
+    return <div>Loading...</div>;
+  }
+
+  return (
+    <div>
+      <div className="mb-8">
+        <h1 className="text-3xl font-bold text-gray-800">{currentProject.title}</h1>
+        <p className="text-gray-600 mt-2">{currentProject.description}</p>
+        <span className="inline-block mt-2 text-sm text-indigo-600 font-medium">
+          {currentProject.genre}
+        </span>
+      </div>
+
+      <div className="border-b border-gray-200 mb-6">
+        <nav className="flex space-x-8">
+          {['chapters', 'characters', 'quests', 'world', 'ai'].map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab as any)}
+              className={`py-4 px-1 border-b-2 font-medium text-sm ${
+                activeTab === tab
+                  ? 'border-indigo-500 text-indigo-600'
+                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+              }`}
+            >
+              {tab === 'world' ? 'World States' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {activeTab === 'chapters' && (
+        <div>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-2xl font-bold">Chapters</h2>
+            <button
+              onClick={handleCreateChapter}
+              className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+            >
+              Add Chapter
+            </button>
+          </div>
+          <div className="space-y-4">
+            {chapters.map((chapter) => (
+              <Link
+                key={chapter.id}
+                to={`/projects/${id}/chapters/${chapter.id}`}
+                className="block bg-white p-4 rounded-lg shadow hover:shadow-lg transition-shadow"
+              >
+                <h3 className="font-bold text-lg">{chapter.title}</h3>
+                <p className="text-gray-600 text-sm mt-1">{chapter.summary}</p>
+                <span className="text-xs text-gray-500">{chapter.word_count} words</span>
+              </Link>
+            ))}
+            {chapters.length === 0 && (
+              <p className="text-gray-500">No chapters yet. Create your first chapter!</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'characters' && (
+        <div>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-2xl font-bold">Characters</h2>
+            <button
+              onClick={handleCreateCharacter}
+              className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+            >
+              Add Character
+            </button>
+          </div>
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {characters.map((character) => (
+              <div key={character.id} className="bg-white p-4 rounded-lg shadow">
+                <h3 className="font-bold text-lg">{character.name}</h3>
+                <p className="text-sm text-gray-600">{character.class_name} - Level {character.level}</p>
+                <div className="mt-2 text-xs text-gray-500">
+                  <div>STR: {character.stats.strength} | INT: {character.stats.intelligence}</div>
+                  <div>AGI: {character.stats.agility} | VIT: {character.stats.vitality}</div>
+                </div>
+              </div>
+            ))}
+            {characters.length === 0 && (
+              <p className="text-gray-500">No characters yet. Create your first character!</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'quests' && (
+        <div>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-2xl font-bold">Quests</h2>
+            <button
+              onClick={handleCreateQuest}
+              className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+            >
+              Add Quest
+            </button>
+          </div>
+          <div className="space-y-4">
+            {quests.map((quest) => (
+              <div key={quest.id} className="bg-white p-4 rounded-lg shadow">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <h3 className="font-bold text-lg">{quest.title}</h3>
+                    <p className="text-sm text-gray-600 mt-1">{quest.description}</p>
+                  </div>
+                  <span className={`px-3 py-1 rounded text-xs font-medium ${
+                    quest.status === 'completed' ? 'bg-green-100 text-green-800' :
+                    quest.status === 'in_progress' ? 'bg-blue-100 text-blue-800' :
+                    'bg-gray-100 text-gray-800'
+                  }`}>
+                    {quest.status.replace('_', ' ')}
+                  </span>
+                </div>
+              </div>
+            ))}
+            {quests.length === 0 && (
+              <p className="text-gray-500">No quests yet. Create your first quest!</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'world' && (
+        <div>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-2xl font-bold">World States</h2>
+            <button
+              onClick={handleCreateWorldState}
+              className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+            >
+              Add World State
+            </button>
+          </div>
+          <div className="space-y-4">
+            {worldStates.map((worldState) => (
+              <div key={worldState.id} className="bg-white p-6 rounded-lg shadow">
+                <h3 className="font-bold text-lg mb-2">{worldState.name}</h3>
+                <p className="text-gray-600 mb-4">{worldState.description}</p>
+
+                <div className="grid md:grid-cols-3 gap-4">
+                  <div>
+                    <h4 className="font-semibold text-sm text-gray-700 mb-2">Locations</h4>
+                    {worldState.locations && worldState.locations.length > 0 ? (
+                      <ul className="text-sm text-gray-600 space-y-1">
+                        {worldState.locations.map((loc: any, idx: number) => (
+                          <li key={idx}>• {typeof loc === 'string' ? loc : loc.name || 'Unnamed'}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-gray-400">No locations</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <h4 className="font-semibold text-sm text-gray-700 mb-2">Factions</h4>
+                    {worldState.factions && worldState.factions.length > 0 ? (
+                      <ul className="text-sm text-gray-600 space-y-1">
+                        {worldState.factions.map((faction: any, idx: number) => (
+                          <li key={idx}>• {typeof faction === 'string' ? faction : faction.name || 'Unnamed'}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-gray-400">No factions</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <h4 className="font-semibold text-sm text-gray-700 mb-2">Timeline</h4>
+                    {worldState.timeline && worldState.timeline.length > 0 ? (
+                      <ul className="text-sm text-gray-600 space-y-1">
+                        {worldState.timeline.map((event: any, idx: number) => (
+                          <li key={idx} className="text-xs">
+                            {typeof event === 'string' ? event : `${event.date || ''}: ${event.event || 'Event'}`}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-gray-400">No timeline events</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+            {worldStates.length === 0 && (
+              <p className="text-gray-500">No world states yet. Create your first world state!</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'ai' && (
+        <div>
+          <h2 className="text-2xl font-bold mb-4">AI Assistant</h2>
+          <div className="bg-white p-6 rounded-lg shadow">
+            <div className="space-y-4">
+              <div>
+                <label className="block text-gray-700 font-medium mb-2">
+                  Ask the AI Assistant
+                </label>
+                <textarea
+                  value={aiMessage}
+                  onChange={(e) => setAiMessage(e.target.value)}
+                  className="w-full px-4 py-2 border border-gray-300 rounded-lg"
+                  rows={4}
+                  placeholder="e.g., Generate character stats for a level 5 mage"
+                />
+              </div>
+              <button
+                onClick={handleAiChat}
+                disabled={aiLoading}
+                className="bg-indigo-600 text-white px-6 py-2 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {aiLoading ? 'Thinking...' : 'Ask AI'}
+              </button>
+              {aiResponse && (
+                <div className="mt-4 p-4 bg-gray-50 rounded-lg border border-gray-200">
+                  <h3 className="font-bold mb-2">AI Response:</h3>
+                  <p className="whitespace-pre-wrap">{aiResponse}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* World State Creation Modal */}
+      {showWorldStateModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-2xl font-bold">Create World State</h2>
+                <button
+                  onClick={() => setShowWorldStateModal(false)}
+                  className="text-gray-500 hover:text-gray-700 text-2xl"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Mode Toggle */}
+              <div className="flex space-x-4 mb-6 border-b">
+                <button
+                  onClick={() => setWorldStateMode('manual')}
+                  className={`pb-2 px-4 font-medium ${
+                    worldStateMode === 'manual'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  Manual Entry
+                </button>
+                <button
+                  onClick={() => setWorldStateMode('ai')}
+                  className={`pb-2 px-4 font-medium ${
+                    worldStateMode === 'ai'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  AI Generate
+                </button>
+              </div>
+
+              {/* Manual Entry Form */}
+              {worldStateMode === 'manual' && (
+                <div className="space-y-6">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Name *</label>
+                    <input
+                      type="text"
+                      value={worldStateForm.name}
+                      onChange={(e) => setWorldStateForm({ ...worldStateForm, name: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      placeholder="e.g., The Kingdom of Eldoria"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Description</label>
+                    <textarea
+                      value={worldStateForm.description}
+                      onChange={(e) => setWorldStateForm({ ...worldStateForm, description: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={3}
+                      placeholder="Describe the overall world setting..."
+                    />
+                  </div>
+
+                  {/* Locations */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Locations</label>
+                      <button onClick={addLocation} className="text-sm text-indigo-600 hover:text-indigo-800">
+                        + Add Location
+                      </button>
+                    </div>
+                    {worldStateForm.locations.map((loc, idx) => (
+                      <div key={idx} className="grid grid-cols-3 gap-2 mb-2">
+                        <input
+                          type="text"
+                          value={loc.name}
+                          onChange={(e) => {
+                            const newLocs = [...worldStateForm.locations];
+                            newLocs[idx].name = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, locations: newLocs });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Name"
+                        />
+                        <input
+                          type="text"
+                          value={loc.type}
+                          onChange={(e) => {
+                            const newLocs = [...worldStateForm.locations];
+                            newLocs[idx].type = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, locations: newLocs });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Type (city, dungeon...)"
+                        />
+                        <input
+                          type="text"
+                          value={loc.description}
+                          onChange={(e) => {
+                            const newLocs = [...worldStateForm.locations];
+                            newLocs[idx].description = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, locations: newLocs });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Description"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Factions */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Factions</label>
+                      <button onClick={addFaction} className="text-sm text-indigo-600 hover:text-indigo-800">
+                        + Add Faction
+                      </button>
+                    </div>
+                    {worldStateForm.factions.map((fac, idx) => (
+                      <div key={idx} className="grid grid-cols-3 gap-2 mb-2">
+                        <input
+                          type="text"
+                          value={fac.name}
+                          onChange={(e) => {
+                            const newFacs = [...worldStateForm.factions];
+                            newFacs[idx].name = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, factions: newFacs });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Name"
+                        />
+                        <input
+                          type="text"
+                          value={fac.alignment}
+                          onChange={(e) => {
+                            const newFacs = [...worldStateForm.factions];
+                            newFacs[idx].alignment = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, factions: newFacs });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Alignment"
+                        />
+                        <input
+                          type="text"
+                          value={fac.description}
+                          onChange={(e) => {
+                            const newFacs = [...worldStateForm.factions];
+                            newFacs[idx].description = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, factions: newFacs });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Description"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Timeline */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Timeline</label>
+                      <button onClick={addTimelineEvent} className="text-sm text-indigo-600 hover:text-indigo-800">
+                        + Add Event
+                      </button>
+                    </div>
+                    {worldStateForm.timeline.map((evt, idx) => (
+                      <div key={idx} className="grid grid-cols-3 gap-2 mb-2">
+                        <input
+                          type="text"
+                          value={evt.date}
+                          onChange={(e) => {
+                            const newTimeline = [...worldStateForm.timeline];
+                            newTimeline[idx].date = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, timeline: newTimeline });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Date"
+                        />
+                        <input
+                          type="text"
+                          value={evt.event}
+                          onChange={(e) => {
+                            const newTimeline = [...worldStateForm.timeline];
+                            newTimeline[idx].event = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, timeline: newTimeline });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Event"
+                        />
+                        <input
+                          type="text"
+                          value={evt.description}
+                          onChange={(e) => {
+                            const newTimeline = [...worldStateForm.timeline];
+                            newTimeline[idx].description = e.target.value;
+                            setWorldStateForm({ ...worldStateForm, timeline: newTimeline });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Description"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex justify-end space-x-4 pt-4">
+                    <button
+                      onClick={() => setShowWorldStateModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleManualSubmit}
+                      disabled={!worldStateForm.name}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      Create World State
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* AI Generate Form */}
+              {worldStateMode === 'ai' && (
+                <div className="space-y-6">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Describe the world you want to create
+                    </label>
+                    <textarea
+                      value={aiWorldPrompt}
+                      onChange={(e) => setAiWorldPrompt(e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={6}
+                      placeholder="Example: A high-fantasy medieval kingdom with 5 major cities, 3 warring factions, crystal-based magic system, and a 300-year timeline including founding, great wars, and current political tensions..."
+                    />
+                  </div>
+
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <h4 className="font-medium text-blue-900 mb-2">Tips for AI Generation:</h4>
+                    <ul className="text-sm text-blue-800 space-y-1 list-disc list-inside">
+                      <li>Specify the genre (fantasy, sci-fi, post-apocalyptic, etc.)</li>
+                      <li>Mention how many locations, factions, and timeline events you want</li>
+                      <li>Include unique features (magic system, technology level, politics)</li>
+                      <li>The more detailed your prompt, the better the results!</li>
+                    </ul>
+                  </div>
+
+                  <div className="flex justify-end space-x-4 pt-4">
+                    <button
+                      onClick={() => setShowWorldStateModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleAiGenerate}
+                      disabled={!aiWorldPrompt.trim() || aiWorldLoading}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {aiWorldLoading ? 'Generating...' : 'Generate with AI'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -10,7 +10,7 @@ services:
       POSTGRES_USER: litrealm
       POSTGRES_PASSWORD: devpass
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -45,12 +45,11 @@ services:
     container_name: litrealm-backend
     ports:
       - "8000:8000"
+    env_file:
+      - ./server/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://litrealm:devpass@postgres:5432/litrealm
       REDIS_URL: redis://redis:6379
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-in-production}
-      ALLOWED_ORIGINS: http://localhost:3000
     depends_on:
       postgres:
         condition: service_healthy
@@ -60,7 +59,7 @@ services:
       - ./server:/app
     networks:
       - litrealm-network
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn app.main:socket_app --host 0.0.0.0 --port 8000 --reload
 
   # React Frontend
   frontend:
