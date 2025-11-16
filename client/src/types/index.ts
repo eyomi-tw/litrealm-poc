@@ -94,6 +94,35 @@ export interface RegisterRequest {
   full_name?: string;
 }
 
+export interface Outline {
+  id: string;
+  project_id: string;
+  title: string;
+  description: string | null;
+  structure: Array<{
+    type: string;
+    title: string;
+    description?: string;
+    chapters?: Array<{
+      number: number;
+      title: string;
+      summary: string;
+      scenes?: Array<{
+        title: string;
+        description: string;
+        characters?: string[];
+        location?: string;
+      }>;
+      related_quests?: string[];
+      character_development?: string;
+    }>;
+  }>;
+  notes: string | null;
+  version: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AuthResponse {
   access_token: string;
   token_type: string;
@@ -105,6 +134,7 @@ export type ChapterCreate = Omit<Chapter, 'id' | 'created_at' | 'updated_at'>;
 export type CharacterCreate = Omit<Character, 'id' | 'created_at' | 'updated_at'>;
 export type QuestCreate = Omit<Quest, 'id' | 'created_at' | 'updated_at' | 'completed_at'>;
 export type WorldStateCreate = Omit<WorldState, 'id' | 'created_at' | 'updated_at'>;
+export type OutlineCreate = Omit<Outline, 'id' | 'created_at' | 'updated_at'>;
 
 // Update types (all fields optional except id)
 export type ProjectUpdate = Partial<ProjectCreate>;
@@ -112,3 +142,4 @@ export type ChapterUpdate = Partial<ChapterCreate>;
 export type CharacterUpdate = Partial<CharacterCreate>;
 export type QuestUpdate = Partial<QuestCreate>;
 export type WorldStateUpdate = Partial<WorldStateCreate>;
+export type OutlineUpdate = Partial<OutlineCreate>;

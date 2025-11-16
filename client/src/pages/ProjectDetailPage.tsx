@@ -11,18 +11,23 @@ export default function ProjectDetailPage() {
     characters,
     quests,
     worldStates,
+    outlines,
     fetchProject,
     fetchChapters,
     fetchCharacters,
     fetchQuests,
     fetchWorldStates,
+    fetchOutlines,
     createChapter,
     createCharacter,
     createQuest,
     createWorldState,
+    createOutline,
+    generateOutlineWithAI,
+    deleteOutline,
   } = useProjectStore();
 
-  const [activeTab, setActiveTab] = useState<'chapters' | 'characters' | 'quests' | 'world' | 'ai'>('chapters');
+  const [activeTab, setActiveTab] = useState<'chapters' | 'characters' | 'quests' | 'world' | 'outline' | 'ai'>('chapters');
   const [aiMessage, setAiMessage] = useState('');
   const [aiResponse, setAiResponse] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
@@ -70,6 +75,12 @@ export default function ProjectDetailPage() {
   const [aiQuestPrompt, setAiQuestPrompt] = useState('');
   const [aiQuestLoading, setAiQuestLoading] = useState(false);
 
+  // Outline modal state
+  const [showOutlineModal, setShowOutlineModal] = useState(false);
+  const [outlineMode, setOutlineMode] = useState<'manual' | 'ai'>('manual');
+  const [aiOutlinePrompt, setAiOutlinePrompt] = useState('');
+  const [aiOutlineLoading, setAiOutlineLoading] = useState(false);
+
   useEffect(() => {
     if (id) {
       fetchProject(id);
@@ -77,6 +88,7 @@ export default function ProjectDetailPage() {
       fetchCharacters(id);
       fetchQuests(id);
       fetchWorldStates(id);
+      fetchOutlines(id);
     }
   }, [id]);
 
@@ -392,6 +404,20 @@ export default function ProjectDetailPage() {
     });
   };
 
+  const handleAiOutlineGenerate = async () => {
+    if (!id || !aiOutlinePrompt.trim()) return;
+    setAiOutlineLoading(true);
+    try {
+      await generateOutlineWithAI(id, aiOutlinePrompt);
+      setShowOutlineModal(false);
+      setAiOutlinePrompt('');
+    } catch (error) {
+      console.error('AI outline generation error:', error);
+      alert('Error generating outline with AI');
+    }
+    setAiOutlineLoading(false);
+  };
+
   if (!currentProject) {
     return <div>Loading...</div>;
   }
@@ -408,7 +434,7 @@ export default function ProjectDetailPage() {
 
       <div className="border-b border-gray-200 mb-6">
         <nav className="flex space-x-8">
-          {['chapters', 'characters', 'quests', 'world', 'ai'].map((tab) => (
+          {['chapters', 'characters', 'quests', 'world', 'outline', 'ai'].map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab as any)}
@@ -418,7 +444,7 @@ export default function ProjectDetailPage() {
                   : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
               }`}
             >
-              {tab === 'world' ? 'World States' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+              {tab === 'world' ? 'World States' : tab === 'outline' ? 'Book Outline' : tab.charAt(0).toUpperCase() + tab.slice(1)}
             </button>
           ))}
         </nav>
@@ -582,6 +608,77 @@ export default function ProjectDetailPage() {
             ))}
             {worldStates.length === 0 && (
               <p className="text-gray-500">No world states yet. Create your first world state!</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'outline' && (
+        <div>
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-2xl font-bold">Book Outline</h2>
+            <button
+              onClick={() => setShowOutlineModal(true)}
+              className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+            >
+              Create Outline
+            </button>
+          </div>
+          <div className="space-y-4">
+            {outlines.map((outline) => (
+              <div key={outline.id} className="bg-white p-6 rounded-lg shadow">
+                <div className="flex justify-between items-start mb-4">
+                  <div>
+                    <h3 className="font-bold text-xl mb-2">{outline.title}</h3>
+                    <p className="text-gray-600">{outline.description}</p>
+                  </div>
+                  <button
+                    onClick={() => deleteOutline(outline.id)}
+                    className="text-red-600 hover:text-red-800 text-sm"
+                  >
+                    Delete
+                  </button>
+                </div>
+
+                {outline.structure && outline.structure.length > 0 && (
+                  <div className="space-y-4 mt-4">
+                    {outline.structure.map((act, actIdx) => (
+                      <div key={actIdx} className="border-l-4 border-indigo-500 pl-4">
+                        <h4 className="font-semibold text-lg text-indigo-700">{act.title}</h4>
+                        {act.description && <p className="text-sm text-gray-600 mt-1">{act.description}</p>}
+
+                        {act.chapters && act.chapters.length > 0 && (
+                          <div className="mt-3 space-y-2">
+                            {act.chapters.map((chapter, chIdx) => (
+                              <div key={chIdx} className="bg-gray-50 p-3 rounded">
+                                <div className="font-medium">
+                                  Chapter {chapter.number}: {chapter.title}
+                                </div>
+                                <p className="text-sm text-gray-700 mt-1">{chapter.summary}</p>
+                                {chapter.related_quests && chapter.related_quests.length > 0 && (
+                                  <div className="text-xs text-indigo-600 mt-2">
+                                    Quests: {chapter.related_quests.join(', ')}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {outline.notes && (
+                  <div className="mt-4 p-3 bg-yellow-50 rounded border border-yellow-200">
+                    <h5 className="font-semibold text-sm text-yellow-900">Notes:</h5>
+                    <p className="text-sm text-yellow-800 mt-1">{outline.notes}</p>
+                  </div>
+                )}
+              </div>
+            ))}
+            {outlines.length === 0 && (
+              <p className="text-gray-500">No outlines yet. Create your first book outline!</p>
             )}
           </div>
         </div>
@@ -1443,6 +1540,124 @@ export default function ProjectDetailPage() {
                       className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
                     >
                       {aiQuestLoading ? 'Generating...' : 'Generate with AI'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Outline Creation Modal */}
+      {showOutlineModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-2xl font-bold">Create Book Outline</h2>
+                <button
+                  onClick={() => setShowOutlineModal(false)}
+                  className="text-gray-500 hover:text-gray-700 text-2xl"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Mode Toggle */}
+              <div className="flex space-x-4 mb-6 border-b">
+                <button
+                  onClick={() => setOutlineMode('manual')}
+                  className={`pb-2 px-4 font-medium ${
+                    outlineMode === 'manual'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  Manual Entry
+                </button>
+                <button
+                  onClick={() => setOutlineMode('ai')}
+                  className={`pb-2 px-4 font-medium ${
+                    outlineMode === 'ai'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  AI Generate
+                </button>
+              </div>
+
+              {/* Manual mode is not implemented - show message */}
+              {outlineMode === 'manual' && (
+                <div className="space-y-6">
+                  <div className="bg-blue-50 p-6 rounded-lg border border-blue-200">
+                    <h3 className="font-semibold text-blue-900 mb-2">Manual Entry Not Yet Available</h3>
+                    <p className="text-blue-800">
+                      Manual outline creation is coming soon! For now, please use the AI Generate mode to create
+                      outlines based on your existing characters, quests, and world states.
+                    </p>
+                    <button
+                      onClick={() => setOutlineMode('ai')}
+                      className="mt-4 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
+                    >
+                      Switch to AI Generate
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* AI Generate Form */}
+              {outlineMode === 'ai' && (
+                <div className="space-y-6">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Describe the outline you want to create
+                    </label>
+                    <textarea
+                      value={aiOutlinePrompt}
+                      onChange={(e) => setAiOutlinePrompt(e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={6}
+                      placeholder="Example: Create a 3-act structure for a fantasy adventure. Include 20 chapters total with the existing characters going on quests to save the kingdom. Incorporate the world locations and factions we've established..."
+                    />
+                  </div>
+
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <h4 className="font-medium text-blue-900 mb-2">How AI Outline Generation Works:</h4>
+                    <ul className="text-sm text-blue-800 space-y-1 list-disc list-inside">
+                      <li>The AI will analyze your existing <strong>characters</strong>, <strong>quests</strong>, and <strong>world states</strong></li>
+                      <li>It creates a cohesive outline that weaves these elements together</li>
+                      <li>Specify the structure you want (acts, number of chapters, story arc)</li>
+                      <li>The AI ensures character development and quest progression align with the story</li>
+                      <li>You can generate multiple outlines and choose the best one!</li>
+                    </ul>
+                  </div>
+
+                  <div className="bg-yellow-50 p-4 rounded-lg border border-yellow-200">
+                    <h4 className="font-medium text-yellow-900 mb-2">Tips for Better Outlines:</h4>
+                    <ul className="text-sm text-yellow-800 space-y-1 list-disc list-inside">
+                      <li>Mention the overall story arc or theme</li>
+                      <li>Specify how many acts or parts you want</li>
+                      <li>Indicate the desired chapter count</li>
+                      <li>Reference specific characters or quests you want featured</li>
+                      <li>Describe the pacing (fast-paced action, slow burn, etc.)</li>
+                    </ul>
+                  </div>
+
+                  <div className="flex justify-end space-x-4 pt-4">
+                    <button
+                      onClick={() => setShowOutlineModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleAiOutlineGenerate}
+                      disabled={!aiOutlinePrompt.trim() || aiOutlineLoading}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {aiOutlineLoading ? 'Generating Outline...' : 'Generate with AI'}
                     </button>
                   </div>
                 </div>

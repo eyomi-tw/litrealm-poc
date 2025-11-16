@@ -5,6 +5,7 @@ import {
   charactersApi,
   questsApi,
   worldStatesApi,
+  outlinesApi,
 } from '../services/api';
 import type {
   Project,
@@ -17,6 +18,8 @@ import type {
   QuestCreate,
   WorldState,
   WorldStateCreate,
+  Outline,
+  OutlineCreate,
 } from '../types';
 
 interface ProjectState {
@@ -29,6 +32,7 @@ interface ProjectState {
   characters: Character[];
   quests: Quest[];
   worldStates: WorldState[];
+  outlines: Outline[];
 
   // Loading states
   isLoading: boolean;
@@ -61,6 +65,12 @@ interface ProjectState {
   fetchWorldStates: (projectId: string) => Promise<void>;
   createWorldState: (data: WorldStateCreate) => Promise<WorldState>;
 
+  // Outline actions
+  fetchOutlines: (projectId: string) => Promise<void>;
+  createOutline: (data: OutlineCreate) => Promise<Outline>;
+  generateOutlineWithAI: (projectId: string, prompt: string) => Promise<Outline>;
+  deleteOutline: (id: string) => Promise<void>;
+
   // Utility
   clearError: () => void;
   setCurrentProject: (project: Project | null) => void;
@@ -73,6 +83,7 @@ export const useProjectStore = create<ProjectState>((set) => ({
   characters: [],
   quests: [],
   worldStates: [],
+  outlines: [],
   isLoading: false,
   error: null,
 
@@ -304,6 +315,61 @@ export const useProjectStore = create<ProjectState>((set) => ({
     } catch (error: any) {
       set({
         error: error.response?.data?.detail || 'Failed to create world state',
+      });
+      throw error;
+    }
+  },
+
+  fetchOutlines: async (projectId) => {
+    try {
+      const outlines = await outlinesApi.list(projectId);
+      set({ outlines });
+    } catch (error: any) {
+      set({
+        error: error.response?.data?.detail || 'Failed to fetch outlines',
+      });
+    }
+  },
+
+  createOutline: async (data) => {
+    try {
+      const outline = await outlinesApi.create(data);
+      set((state) => ({
+        outlines: [...state.outlines, outline],
+      }));
+      return outline;
+    } catch (error: any) {
+      set({
+        error: error.response?.data?.detail || 'Failed to create outline',
+      });
+      throw error;
+    }
+  },
+
+  generateOutlineWithAI: async (projectId, prompt) => {
+    try {
+      const outline = await outlinesApi.generateWithAI(projectId, prompt);
+      set((state) => ({
+        outlines: [...state.outlines, outline],
+      }));
+      return outline;
+    } catch (error: any) {
+      set({
+        error: error.response?.data?.detail || 'Failed to generate outline with AI',
+      });
+      throw error;
+    }
+  },
+
+  deleteOutline: async (id) => {
+    try {
+      await outlinesApi.delete(id);
+      set((state) => ({
+        outlines: state.outlines.filter((o) => o.id !== id),
+      }));
+    } catch (error: any) {
+      set({
+        error: error.response?.data?.detail || 'Failed to delete outline',
       });
       throw error;
     }

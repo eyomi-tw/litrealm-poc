@@ -3,7 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import socketio
 
 from app.config import settings
-from app.api.routes import auth, projects, chapters, characters, agent, quests, world_states
+from app.api.routes import auth, projects, chapters, characters, agent, quests, world_states, outlines
 from app.websocket.manager import connection_manager
 from app.websocket import events  # Import to register event handlers
 
@@ -37,6 +37,7 @@ app.include_router(chapters.router, prefix="/api")
 app.include_router(characters.router, prefix="/api")
 app.include_router(quests.router, prefix="/api")
 app.include_router(world_states.router, prefix="/api")
+app.include_router(outlines.router, prefix="/api")
 app.include_router(agent.router, prefix="/api")
 
 

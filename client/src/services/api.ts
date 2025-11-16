@@ -18,6 +18,9 @@ import type {
   QuestUpdate,
   WorldState,
   WorldStateCreate,
+  Outline,
+  OutlineCreate,
+  OutlineUpdate,
   WorldStateUpdate,
 } from '../types';
 
@@ -190,6 +193,42 @@ export const worldStatesApi = {
 
   delete: async (id: string): Promise<void> => {
     await api.delete(`/world-states/${id}`);
+  },
+};
+
+// Outlines API
+export const outlinesApi = {
+  list: async (projectId: string): Promise<Outline[]> => {
+    const response = await api.get('/outlines', {
+      params: { project_id: projectId },
+    });
+    return response.data;
+  },
+
+  get: async (id: string): Promise<Outline> => {
+    const response = await api.get(`/outlines/${id}`);
+    return response.data;
+  },
+
+  create: async (data: OutlineCreate): Promise<Outline> => {
+    const response = await api.post('/outlines', data);
+    return response.data;
+  },
+
+  update: async (id: string, data: OutlineUpdate): Promise<Outline> => {
+    const response = await api.put(`/outlines/${id}`, data);
+    return response.data;
+  },
+
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/outlines/${id}`);
+  },
+
+  generateWithAI: async (projectId: string, prompt: string): Promise<Outline> => {
+    const response = await api.post('/outlines/generate-ai', null, {
+      params: { project_id: projectId, prompt },
+    });
+    return response.data;
   },
 };
 
