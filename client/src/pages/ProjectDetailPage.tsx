@@ -40,6 +40,22 @@ export default function ProjectDetailPage() {
   const [aiWorldPrompt, setAiWorldPrompt] = useState('');
   const [aiWorldLoading, setAiWorldLoading] = useState(false);
 
+  // Character modal state
+  const [showCharacterModal, setShowCharacterModal] = useState(false);
+  const [characterMode, setCharacterMode] = useState<'manual' | 'ai'>('manual');
+  const [characterForm, setCharacterForm] = useState({
+    name: '',
+    description: '',
+    level: 1,
+    class_name: '',
+    stats: { strength: 10, intelligence: 10, agility: 10, vitality: 10 },
+    skills: [{ name: '', level: 1, mana_cost: 0 }],
+    inventory: [{ item: '', quantity: 1, rarity: '' }],
+    personality_traits: '',
+  });
+  const [aiCharacterPrompt, setAiCharacterPrompt] = useState('');
+  const [aiCharacterLoading, setAiCharacterLoading] = useState(false);
+
   useEffect(() => {
     if (id) {
       fetchProject(id);
@@ -77,20 +93,100 @@ export default function ProjectDetailPage() {
     });
   };
 
-  const handleCreateCharacter = async () => {
-    if (!id) return;
-    const name = prompt('Character name:');
-    if (!name) return;
-    await createCharacter({
-      project_id: id,
-      name,
+  const handleCreateCharacter = () => {
+    setShowCharacterModal(true);
+    setCharacterMode('manual');
+    setCharacterForm({
+      name: '',
       description: '',
       level: 1,
-      class_name: 'Warrior',
+      class_name: '',
       stats: { strength: 10, intelligence: 10, agility: 10, vitality: 10 },
-      skills: [],
-      inventory: [],
+      skills: [{ name: '', level: 1, mana_cost: 0 }],
+      inventory: [{ item: '', quantity: 1, rarity: '' }],
       personality_traits: '',
+    });
+  };
+
+  const handleManualCharacterSubmit = async () => {
+    if (!id || !characterForm.name) return;
+    await createCharacter({
+      project_id: id,
+      name: characterForm.name,
+      description: characterForm.description,
+      level: characterForm.level,
+      class_name: characterForm.class_name || 'Adventurer',
+      stats: characterForm.stats,
+      skills: characterForm.skills.filter(skill => skill.name),
+      inventory: characterForm.inventory.filter(item => item.item),
+      personality_traits: characterForm.personality_traits,
+    });
+    setShowCharacterModal(false);
+    fetchCharacters(id);
+  };
+
+  const handleAiCharacterGenerate = async () => {
+    if (!id || !aiCharacterPrompt.trim()) return;
+    setAiCharacterLoading(true);
+    try {
+      const result = await agentApi.chat(
+        `Generate a detailed LitRPG character with the following requirements: ${aiCharacterPrompt}.
+        Please provide a JSON response with this structure:
+        {
+          "name": "Character name",
+          "description": "Character background and description",
+          "level": 1,
+          "class_name": "Class name",
+          "stats": {"strength": 10, "intelligence": 10, "agility": 10, "vitality": 10},
+          "skills": [{"name": "Skill name", "level": 1, "mana_cost": 10}],
+          "inventory": [{"item": "Item name", "quantity": 1, "rarity": "common"}],
+          "personality_traits": "Personality description"
+        }`,
+        { project_id: id }
+      );
+
+      // Try to parse JSON from AI response
+      try {
+        const jsonMatch = result.response.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const characterData = JSON.parse(jsonMatch[0]);
+          await createCharacter({
+            project_id: id,
+            name: characterData.name || 'Generated Character',
+            description: characterData.description || '',
+            level: characterData.level || 1,
+            class_name: characterData.class_name || 'Adventurer',
+            stats: characterData.stats || { strength: 10, intelligence: 10, agility: 10, vitality: 10 },
+            skills: characterData.skills || [],
+            inventory: characterData.inventory || [],
+            personality_traits: characterData.personality_traits || '',
+          });
+          setShowCharacterModal(false);
+          fetchCharacters(id);
+        } else {
+          alert('AI response was not in the expected format. Please try again or use manual mode.');
+        }
+      } catch (parseError) {
+        alert('Failed to parse AI response. Please try again or use manual mode.');
+      }
+    } catch (error) {
+      console.error('AI character generation error:', error);
+      alert('Error generating character with AI');
+    }
+    setAiCharacterLoading(false);
+  };
+
+  const addSkill = () => {
+    setCharacterForm({
+      ...characterForm,
+      skills: [...characterForm.skills, { name: '', level: 1, mana_cost: 0 }],
+    });
+  };
+
+  const addInventoryItem = () => {
+    setCharacterForm({
+      ...characterForm,
+      inventory: [...characterForm.inventory, { item: '', quantity: 1, rarity: '' }],
     });
   };
 
@@ -697,6 +793,324 @@ export default function ProjectDetailPage() {
                       className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
                     >
                       {aiWorldLoading ? 'Generating...' : 'Generate with AI'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Character Creation Modal */}
+      {showCharacterModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-2xl font-bold">Create Character</h2>
+                <button
+                  onClick={() => setShowCharacterModal(false)}
+                  className="text-gray-500 hover:text-gray-700 text-2xl"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Mode Toggle */}
+              <div className="flex space-x-4 mb-6 border-b">
+                <button
+                  onClick={() => setCharacterMode('manual')}
+                  className={`pb-2 px-4 font-medium ${
+                    characterMode === 'manual'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  Manual Entry
+                </button>
+                <button
+                  onClick={() => setCharacterMode('ai')}
+                  className={`pb-2 px-4 font-medium ${
+                    characterMode === 'ai'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  AI Generate
+                </button>
+              </div>
+
+              {/* Manual Entry Form */}
+              {characterMode === 'manual' && (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">Name *</label>
+                      <input
+                        type="text"
+                        value={characterForm.name}
+                        onChange={(e) => setCharacterForm({ ...characterForm, name: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                        placeholder="e.g., Aria Stormborn"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">Class</label>
+                      <input
+                        type="text"
+                        value={characterForm.class_name}
+                        onChange={(e) => setCharacterForm({ ...characterForm, class_name: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                        placeholder="e.g., Mage, Warrior, Rogue"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Level</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={characterForm.level}
+                      onChange={(e) => setCharacterForm({ ...characterForm, level: parseInt(e.target.value) || 1 })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Description</label>
+                    <textarea
+                      value={characterForm.description}
+                      onChange={(e) => setCharacterForm({ ...characterForm, description: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={3}
+                      placeholder="Character background and appearance..."
+                    />
+                  </div>
+
+                  {/* Stats */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Stats</label>
+                    <div className="grid grid-cols-4 gap-3">
+                      <div>
+                        <label className="text-xs text-gray-600">STR</label>
+                        <input
+                          type="number"
+                          value={characterForm.stats.strength}
+                          onChange={(e) => setCharacterForm({
+                            ...characterForm,
+                            stats: { ...characterForm.stats, strength: parseInt(e.target.value) || 0 }
+                          })}
+                          className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-600">INT</label>
+                        <input
+                          type="number"
+                          value={characterForm.stats.intelligence}
+                          onChange={(e) => setCharacterForm({
+                            ...characterForm,
+                            stats: { ...characterForm.stats, intelligence: parseInt(e.target.value) || 0 }
+                          })}
+                          className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-600">AGI</label>
+                        <input
+                          type="number"
+                          value={characterForm.stats.agility}
+                          onChange={(e) => setCharacterForm({
+                            ...characterForm,
+                            stats: { ...characterForm.stats, agility: parseInt(e.target.value) || 0 }
+                          })}
+                          className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-600">VIT</label>
+                        <input
+                          type="number"
+                          value={characterForm.stats.vitality}
+                          onChange={(e) => setCharacterForm({
+                            ...characterForm,
+                            stats: { ...characterForm.stats, vitality: parseInt(e.target.value) || 0 }
+                          })}
+                          className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Skills */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Skills</label>
+                      <button onClick={addSkill} className="text-sm text-indigo-600 hover:text-indigo-800">
+                        + Add Skill
+                      </button>
+                    </div>
+                    {characterForm.skills.map((skill, idx) => (
+                      <div key={idx} className="grid grid-cols-3 gap-2 mb-2">
+                        <input
+                          type="text"
+                          value={skill.name}
+                          onChange={(e) => {
+                            const newSkills = [...characterForm.skills];
+                            newSkills[idx].name = e.target.value;
+                            setCharacterForm({ ...characterForm, skills: newSkills });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Skill name"
+                        />
+                        <input
+                          type="number"
+                          value={skill.level}
+                          onChange={(e) => {
+                            const newSkills = [...characterForm.skills];
+                            newSkills[idx].level = parseInt(e.target.value) || 1;
+                            setCharacterForm({ ...characterForm, skills: newSkills });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Level"
+                          min="1"
+                        />
+                        <input
+                          type="number"
+                          value={skill.mana_cost}
+                          onChange={(e) => {
+                            const newSkills = [...characterForm.skills];
+                            newSkills[idx].mana_cost = parseInt(e.target.value) || 0;
+                            setCharacterForm({ ...characterForm, skills: newSkills });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Mana cost"
+                          min="0"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Inventory */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Inventory</label>
+                      <button onClick={addInventoryItem} className="text-sm text-indigo-600 hover:text-indigo-800">
+                        + Add Item
+                      </button>
+                    </div>
+                    {characterForm.inventory.map((item, idx) => (
+                      <div key={idx} className="grid grid-cols-3 gap-2 mb-2">
+                        <input
+                          type="text"
+                          value={item.item}
+                          onChange={(e) => {
+                            const newInventory = [...characterForm.inventory];
+                            newInventory[idx].item = e.target.value;
+                            setCharacterForm({ ...characterForm, inventory: newInventory });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Item name"
+                        />
+                        <input
+                          type="number"
+                          value={item.quantity}
+                          onChange={(e) => {
+                            const newInventory = [...characterForm.inventory];
+                            newInventory[idx].quantity = parseInt(e.target.value) || 1;
+                            setCharacterForm({ ...characterForm, inventory: newInventory });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Quantity"
+                          min="1"
+                        />
+                        <input
+                          type="text"
+                          value={item.rarity}
+                          onChange={(e) => {
+                            const newInventory = [...characterForm.inventory];
+                            newInventory[idx].rarity = e.target.value;
+                            setCharacterForm({ ...characterForm, inventory: newInventory });
+                          }}
+                          className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Rarity"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Personality */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Personality Traits</label>
+                    <textarea
+                      value={characterForm.personality_traits}
+                      onChange={(e) => setCharacterForm({ ...characterForm, personality_traits: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={2}
+                      placeholder="e.g., Brave, cunning, hot-tempered..."
+                    />
+                  </div>
+
+                  <div className="flex justify-end space-x-4 pt-4">
+                    <button
+                      onClick={() => setShowCharacterModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleManualCharacterSubmit}
+                      disabled={!characterForm.name}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      Create Character
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* AI Generate Form */}
+              {characterMode === 'ai' && (
+                <div className="space-y-6">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Describe the character you want to create
+                    </label>
+                    <textarea
+                      value={aiCharacterPrompt}
+                      onChange={(e) => setAiCharacterPrompt(e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={6}
+                      placeholder="Example: A level 15 fire mage named Pyra with high intelligence and fire-based skills. She wields a legendary staff and has a fiery personality. Include 3-4 fire spells and some magical items in her inventory..."
+                    />
+                  </div>
+
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <h4 className="font-medium text-blue-900 mb-2">Tips for AI Generation:</h4>
+                    <ul className="text-sm text-blue-800 space-y-1 list-disc list-inside">
+                      <li>Specify the character's name, class, and level</li>
+                      <li>Mention their primary attributes and combat style</li>
+                      <li>Include personality traits and background</li>
+                      <li>List specific skills or equipment you want them to have</li>
+                      <li>The more detailed your prompt, the better the results!</li>
+                    </ul>
+                  </div>
+
+                  <div className="flex justify-end space-x-4 pt-4">
+                    <button
+                      onClick={() => setShowCharacterModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleAiCharacterGenerate}
+                      disabled={!aiCharacterPrompt.trim() || aiCharacterLoading}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {aiCharacterLoading ? 'Generating...' : 'Generate with AI'}
                     </button>
                   </div>
                 </div>
