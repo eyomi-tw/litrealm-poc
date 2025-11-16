@@ -56,6 +56,20 @@ export default function ProjectDetailPage() {
   const [aiCharacterPrompt, setAiCharacterPrompt] = useState('');
   const [aiCharacterLoading, setAiCharacterLoading] = useState(false);
 
+  // Quest modal state
+  const [showQuestModal, setShowQuestModal] = useState(false);
+  const [questMode, setQuestMode] = useState<'manual' | 'ai'>('manual');
+  const [questForm, setQuestForm] = useState({
+    title: '',
+    description: '',
+    objectives: [{ text: '', completed: false }],
+    status: 'not_started' as 'not_started' | 'in_progress' | 'completed' | 'failed',
+    rewards: { experience: 0, gold: 0, items: '' },
+    prerequisites: [''],
+  });
+  const [aiQuestPrompt, setAiQuestPrompt] = useState('');
+  const [aiQuestLoading, setAiQuestLoading] = useState(false);
+
   useEffect(() => {
     if (id) {
       fetchProject(id);
@@ -190,18 +204,95 @@ export default function ProjectDetailPage() {
     });
   };
 
-  const handleCreateQuest = async () => {
-    if (!id) return;
-    const title = prompt('Quest title:');
-    if (!title) return;
+  const handleCreateQuest = () => {
+    setShowQuestModal(true);
+    setQuestMode('manual');
+    setQuestForm({
+      title: '',
+      description: '',
+      objectives: [{ text: '', completed: false }],
+      status: 'not_started',
+      rewards: { experience: 0, gold: 0, items: '' },
+      prerequisites: [''],
+    });
+  };
+
+  const handleManualQuestSubmit = async () => {
+    if (!id || !questForm.title) return;
     await createQuest({
       project_id: id,
-      title,
-      description: '',
-      objectives: [],
-      status: 'not_started',
-      rewards: {},
-      prerequisites: [],
+      title: questForm.title,
+      description: questForm.description,
+      objectives: questForm.objectives.filter(obj => obj.text),
+      status: questForm.status,
+      rewards: {
+        ...questForm.rewards,
+        items: questForm.rewards.items ? [questForm.rewards.items] : [],
+      },
+      prerequisites: questForm.prerequisites.filter(p => p),
+    });
+    setShowQuestModal(false);
+    fetchQuests(id);
+  };
+
+  const handleAiQuestGenerate = async () => {
+    if (!id || !aiQuestPrompt.trim()) return;
+    setAiQuestLoading(true);
+    try {
+      const result = await agentApi.chat(
+        `Generate a detailed quest with the following requirements: ${aiQuestPrompt}.
+        Please provide a JSON response with this structure:
+        {
+          "title": "Quest title",
+          "description": "Quest description and story",
+          "objectives": [{"text": "Objective description", "completed": false}],
+          "status": "not_started",
+          "rewards": {"experience": 100, "gold": 50, "items": ["Item name"]},
+          "prerequisites": ["Prerequisite quest or requirement"]
+        }`,
+        { project_id: id }
+      );
+
+      // Try to parse JSON from AI response
+      try {
+        const jsonMatch = result.response.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const questData = JSON.parse(jsonMatch[0]);
+          await createQuest({
+            project_id: id,
+            title: questData.title || 'Generated Quest',
+            description: questData.description || '',
+            objectives: questData.objectives || [],
+            status: questData.status || 'not_started',
+            rewards: questData.rewards || {},
+            prerequisites: questData.prerequisites || [],
+          });
+          setShowQuestModal(false);
+          fetchQuests(id);
+        } else {
+          alert('AI response was not in the expected format. Please try again or use manual mode.');
+        }
+      } catch (parseError) {
+        alert('Failed to parse AI response. Please try again or use manual mode.');
+      }
+    } catch (error) {
+      console.error('AI quest generation error:', error);
+      alert('Error generating quest with AI');
+    }
+    setAiQuestLoading(false);
+  };
+
+  const addObjective = () => {
+    setQuestForm({
+      ...questForm,
+      objectives: [...questForm.objectives, { text: '', completed: false }],
+    });
+  };
+
+  const addPrerequisite = () => {
+    setQuestForm({
+      ...questForm,
+      prerequisites: [...questForm.prerequisites, ''],
     });
   };
 
@@ -1111,6 +1202,247 @@ export default function ProjectDetailPage() {
                       className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
                     >
                       {aiCharacterLoading ? 'Generating...' : 'Generate with AI'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quest Creation Modal */}
+      {showQuestModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-2xl font-bold">Create Quest</h2>
+                <button
+                  onClick={() => setShowQuestModal(false)}
+                  className="text-gray-500 hover:text-gray-700 text-2xl"
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Mode Toggle */}
+              <div className="flex space-x-4 mb-6 border-b">
+                <button
+                  onClick={() => setQuestMode('manual')}
+                  className={`pb-2 px-4 font-medium ${
+                    questMode === 'manual'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  Manual Entry
+                </button>
+                <button
+                  onClick={() => setQuestMode('ai')}
+                  className={`pb-2 px-4 font-medium ${
+                    questMode === 'ai'
+                      ? 'border-b-2 border-indigo-600 text-indigo-600'
+                      : 'text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  AI Generate
+                </button>
+              </div>
+
+              {/* Manual Entry Form */}
+              {questMode === 'manual' && (
+                <div className="space-y-6">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Title *</label>
+                    <input
+                      type="text"
+                      value={questForm.title}
+                      onChange={(e) => setQuestForm({ ...questForm, title: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      placeholder="e.g., Slay the Dragon of Mount Doom"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Description</label>
+                    <textarea
+                      value={questForm.description}
+                      onChange={(e) => setQuestForm({ ...questForm, description: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={3}
+                      placeholder="Quest story and background..."
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Status</label>
+                    <select
+                      value={questForm.status}
+                      onChange={(e) => setQuestForm({ ...questForm, status: e.target.value as any })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                    >
+                      <option value="not_started">Not Started</option>
+                      <option value="in_progress">In Progress</option>
+                      <option value="completed">Completed</option>
+                      <option value="failed">Failed</option>
+                    </select>
+                  </div>
+
+                  {/* Objectives */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Objectives</label>
+                      <button onClick={addObjective} className="text-sm text-indigo-600 hover:text-indigo-800">
+                        + Add Objective
+                      </button>
+                    </div>
+                    {questForm.objectives.map((obj, idx) => (
+                      <div key={idx} className="mb-2">
+                        <input
+                          type="text"
+                          value={obj.text}
+                          onChange={(e) => {
+                            const newObjectives = [...questForm.objectives];
+                            newObjectives[idx].text = e.target.value;
+                            setQuestForm({ ...questForm, objectives: newObjectives });
+                          }}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Objective description"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Rewards */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Rewards</label>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="text-xs text-gray-600">Experience</label>
+                        <input
+                          type="number"
+                          value={questForm.rewards.experience}
+                          onChange={(e) => setQuestForm({
+                            ...questForm,
+                            rewards: { ...questForm.rewards, experience: parseInt(e.target.value) || 0 }
+                          })}
+                          className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                          min="0"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-600">Gold</label>
+                        <input
+                          type="number"
+                          value={questForm.rewards.gold}
+                          onChange={(e) => setQuestForm({
+                            ...questForm,
+                            rewards: { ...questForm.rewards, gold: parseInt(e.target.value) || 0 }
+                          })}
+                          className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                          min="0"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs text-gray-600">Items</label>
+                        <input
+                          type="text"
+                          value={questForm.rewards.items}
+                          onChange={(e) => setQuestForm({
+                            ...questForm,
+                            rewards: { ...questForm.rewards, items: e.target.value }
+                          })}
+                          className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                          placeholder="Item names"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Prerequisites */}
+                  <div>
+                    <div className="flex justify-between items-center mb-2">
+                      <label className="block text-sm font-medium text-gray-700">Prerequisites</label>
+                      <button onClick={addPrerequisite} className="text-sm text-indigo-600 hover:text-indigo-800">
+                        + Add Prerequisite
+                      </button>
+                    </div>
+                    {questForm.prerequisites.map((prereq, idx) => (
+                      <div key={idx} className="mb-2">
+                        <input
+                          type="text"
+                          value={prereq}
+                          onChange={(e) => {
+                            const newPrereqs = [...questForm.prerequisites];
+                            newPrereqs[idx] = e.target.value;
+                            setQuestForm({ ...questForm, prerequisites: newPrereqs });
+                          }}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          placeholder="Prerequisite quest or requirement"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex justify-end space-x-4 pt-4">
+                    <button
+                      onClick={() => setShowQuestModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleManualQuestSubmit}
+                      disabled={!questForm.title}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      Create Quest
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* AI Generate Form */}
+              {questMode === 'ai' && (
+                <div className="space-y-6">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Describe the quest you want to create
+                    </label>
+                    <textarea
+                      value={aiQuestPrompt}
+                      onChange={(e) => setAiQuestPrompt(e.target.value)}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={6}
+                      placeholder="Example: Create a main quest where the player must retrieve a stolen artifact from a dragon's lair. Include 3 objectives: find the dragon's location, defeat the dragon guardians, and recover the artifact. Reward with 500 XP, 100 gold, and a legendary sword..."
+                    />
+                  </div>
+
+                  <div className="bg-blue-50 p-4 rounded-lg">
+                    <h4 className="font-medium text-blue-900 mb-2">Tips for AI Generation:</h4>
+                    <ul className="text-sm text-blue-800 space-y-1 list-disc list-inside">
+                      <li>Specify the quest type (main, side, daily, etc.)</li>
+                      <li>Describe the story and goals clearly</li>
+                      <li>List specific objectives you want included</li>
+                      <li>Mention the rewards (XP, gold, items)</li>
+                      <li>Include any prerequisites or level requirements</li>
+                    </ul>
+                  </div>
+
+                  <div className="flex justify-end space-x-4 pt-4">
+                    <button
+                      onClick={() => setShowQuestModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleAiQuestGenerate}
+                      disabled={!aiQuestPrompt.trim() || aiQuestLoading}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {aiQuestLoading ? 'Generating...' : 'Generate with AI'}
                     </button>
                   </div>
                 </div>
