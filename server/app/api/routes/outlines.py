@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import List
-from uuid import UUID
 import json
 
 from app.db.base import get_db
@@ -37,7 +36,7 @@ async def create_outline(
 
 @router.get("", response_model=List[OutlineSchema])
 async def list_outlines(
-    project_id: UUID,
+    project_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -57,7 +56,7 @@ async def list_outlines(
 
 @router.get("/{outline_id}", response_model=OutlineSchema)
 async def get_outline(
-    outline_id: UUID,
+    outline_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -78,7 +77,7 @@ async def get_outline(
 
 @router.put("/{outline_id}", response_model=OutlineSchema)
 async def update_outline(
-    outline_id: UUID,
+    outline_id: str,
     outline_data: OutlineUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -106,7 +105,7 @@ async def update_outline(
 
 @router.delete("/{outline_id}")
 async def delete_outline(
-    outline_id: UUID,
+    outline_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -129,7 +128,7 @@ async def delete_outline(
 
 @router.post("/generate-ai", response_model=OutlineSchema)
 async def generate_outline_with_ai(
-    project_id: UUID,
+    project_id: str,
     prompt: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),

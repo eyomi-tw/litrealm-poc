@@ -1,7 +1,6 @@
 from pydantic import BaseModel
 from typing import List, Optional, Any
 from datetime import datetime
-from uuid import UUID
 
 
 class OutlineBase(BaseModel):
@@ -13,7 +12,7 @@ class OutlineBase(BaseModel):
 
 
 class OutlineCreate(OutlineBase):
-    project_id: UUID
+    project_id: str
 
 
 class OutlineUpdate(BaseModel):
@@ -25,8 +24,8 @@ class OutlineUpdate(BaseModel):
 
 
 class Outline(OutlineBase):
-    id: UUID
-    project_id: UUID
+    id: str
+    project_id: str
     created_at: datetime
     updated_at: datetime
 
