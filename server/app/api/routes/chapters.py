@@ -639,7 +639,7 @@ async def complete_chapter(
             "stats": char.stats,
             "skills": char.skills or [],
             "inventory": char.inventory or [],
-            "notes": f"State at end of chapter {chapter.number}"
+            "notes": f"State at end of chapter: {chapter.title}"
         })
 
     # Capture quest states at END
