@@ -605,16 +605,12 @@ async def complete_chapter(
     await verify_project_access(chapter.project_id, current_user, db)
 
     # Check if END snapshot already exists
-    existing_end = await db.execute(
+    existing_end_result = await db.execute(
         select(ChapterSnapshot)
         .where(ChapterSnapshot.chapter_id == chapter_id)
         .where(ChapterSnapshot.snapshot_type == SnapshotType.END)
     )
-    if existing_end.scalar_one_or_none():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Chapter already has an END snapshot"
-        )
+    existing_end_snapshot = existing_end_result.scalar_one_or_none()
 
     # Get all characters in the project
     characters_result = await db.execute(
@@ -654,22 +650,33 @@ async def complete_chapter(
             "notes": ""
         })
 
-    # Create END snapshot
-    end_snapshot = ChapterSnapshot(
-        chapter_id=chapter_id,
-        snapshot_type=SnapshotType.END,
-        character_states=character_states,
-        quest_states=quest_states,
-        world_state_refs=[],
-        notes=f"Chapter completed - final state captured"
-    )
+    # Create or update END snapshot
+    if existing_end_snapshot:
+        # Update existing END snapshot
+        existing_end_snapshot.character_states = character_states
+        existing_end_snapshot.quest_states = quest_states
+        existing_end_snapshot.world_state_refs = []
+        existing_end_snapshot.notes = f"Chapter re-completed - final state updated"
+        end_snapshot = existing_end_snapshot
+        message = "Chapter END snapshot updated"
+    else:
+        # Create new END snapshot
+        end_snapshot = ChapterSnapshot(
+            chapter_id=chapter_id,
+            snapshot_type=SnapshotType.END,
+            character_states=character_states,
+            quest_states=quest_states,
+            world_state_refs=[],
+            notes=f"Chapter completed - final state captured"
+        )
+        db.add(end_snapshot)
+        message = "Chapter marked as complete"
 
-    db.add(end_snapshot)
     await db.commit()
     await db.refresh(end_snapshot)
 
     return {
-        "message": "Chapter marked as complete",
+        "message": message,
         "snapshot_id": end_snapshot.id,
         "snapshot_type": "END",
         "characters_captured": len(character_states),

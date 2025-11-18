@@ -1,6 +1,28 @@
 # LLM Conversation Summary
 
-## Last Session: AI Outline Generation Debugging
+## Last Session: Chapter Completion Feature
+**Date**: 2025-11-17
+
+### Completed Work
+**Implemented chapter completion with END snapshots** for character progression tracking.
+
+**Backend** ([chapters.py:576-676](server/app/api/routes/chapters.py)):
+- New `POST /chapters/{id}/complete` endpoint
+- Creates END snapshot capturing final character/quest states
+- Validates against duplicate END snapshots
+- Returns captured state counts
+
+**Frontend**:
+- Added `completeChapter` API method ([api.ts:130-133](client/src/services/api.ts))
+- New "Mark as Complete" button in chapter editor ([ChapterEditorPage.tsx:149-155](client/src/pages/ChapterEditorPage.tsx))
+- Handler with confirmation dialog ([ChapterEditorPage.tsx:90-114](client/src/pages/ChapterEditorPage.tsx))
+- Auto-reloads snapshots to show START vs END comparison
+
+**How to use**: After editing/generating chapter content, click "Mark as Complete" to capture final states and see character progression with visual highlighting.
+
+---
+
+## Previous Session: AI Outline Generation Debugging
 **Date**: 2025-11-17
 
 ### Issue Diagnosed
