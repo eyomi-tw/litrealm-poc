@@ -126,15 +126,131 @@ async def delete_outline(
     return {"message": "Outline deleted successfully"}
 
 
-@router.post("/generate-ai", response_model=OutlineSchema)
+@router.post("/{outline_id}/verify", response_model=dict)
+async def verify_outline_quality(
+    outline_id: str,
+    requested_chapters: int = 10,
+    enable_ai_agents: bool = True,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Verify the quality of an existing outline (manual or AI-generated).
+
+    This endpoint runs all verification agents to assess:
+    - Structural integrity (schema, completeness, consistency)
+    - Content quality (character usage, quest integration, world state coherence, pacing)
+    - Narrative quality (plot coherence, character development, conflicts, themes)
+    - Technical quality (length validation, duplicate detection)
+
+    Returns detailed verification results with scores and suggestions.
+    """
+    # Get the outline
+    result = await db.execute(select(Outline).where(Outline.id == outline_id))
+    outline = result.scalar_one_or_none()
+
+    if not outline:
+        raise HTTPException(status_code=404, detail="Outline not found")
+
+    # Verify project ownership
+    project_result = await db.execute(select(Project).where(Project.id == outline.project_id))
+    project = project_result.scalar_one_or_none()
+
+    if not project or project.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    # Fetch project context
+    characters_result = await db.execute(
+        select(Character).where(Character.project_id == project.id)
+    )
+    characters = characters_result.scalars().all()
+
+    quests_result = await db.execute(
+        select(Quest).where(Quest.project_id == project.id)
+    )
+    quests = quests_result.scalars().all()
+
+    world_states_result = await db.execute(
+        select(WorldState).where(WorldState.project_id == project.id)
+    )
+    world_states = world_states_result.scalars().all()
+
+    # Prepare project data
+    project_data = {
+        "title": project.title,
+        "genre": project.genre,
+        "description": project.description,
+        "characters": [
+            {
+                "name": char.name,
+                "level": char.level,
+                "class": char.class_name,
+                "description": char.description
+            }
+            for char in characters
+        ],
+        "quests": [
+            {
+                "title": quest.title,
+                "description": quest.description
+            }
+            for quest in quests
+        ],
+        "world_states": [
+            {
+                "name": ws.name,
+                "description": ws.description,
+                "locations": ws.locations or [],
+                "factions": ws.factions or []
+            }
+            for ws in world_states
+        ]
+    }
+
+    # Run verification
+    from app.agents.outline_refinement_graph import create_refinement_graph
+
+    graph = create_refinement_graph(enable_ai_agents=enable_ai_agents)
+
+    verification_result = graph.verify_existing_outline(
+        outline_data=outline.structure if isinstance(outline.structure, dict) else {"structure": outline.structure},
+        project_data=project_data,
+        user_context=outline.description or "",
+        requested_chapters=requested_chapters
+    )
+
+    return {
+        "outline_id": outline_id,
+        "outline_title": outline.title,
+        **verification_result
+    }
+
+
+@router.post("/generate-ai", response_model=dict)
 async def generate_outline_with_ai(
     project_id: str,
     prompt: str,
     num_chapters: int = 10,
+    max_refinement_iterations: int = 3,
+    target_quality_score: float = 0.75,
+    enable_ai_verification: bool = True,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Generate an outline using AI based on project's characters, quests, and world states"""
+    """
+    Generate an outline using AI with automatic quality verification and refinement.
+
+    This endpoint:
+    1. Generates an initial outline based on project context
+    2. Runs quality verification agents
+    3. Iteratively refines the outline until target quality is achieved (max 3 iterations)
+    4. Saves the final outline to the database
+
+    Parameters:
+    - max_refinement_iterations: Maximum number of refinement cycles (default: 3, prevents infinite loops)
+    - target_quality_score: Target quality score 0.0-1.0 (default: 0.75)
+    - enable_ai_verification: Use AI-powered narrative analysis agents (default: True)
+    """
     # Verify project ownership
     result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
@@ -157,68 +273,39 @@ async def generate_outline_with_ai(
     )
     world_states = world_states_result.scalars().all()
 
-    # Build context for AI
-    context = f"""
-Project: {project.title}
-Genre: {project.genre or 'Not specified'}
-Description: {project.description or 'None'}
+    # Prepare project data for refinement graph
+    project_data = {
+        "title": project.title,
+        "genre": project.genre,
+        "description": project.description,
+        "characters": [
+            {
+                "name": char.name,
+                "level": char.level,
+                "class": char.class_name,
+                "description": char.description
+            }
+            for char in characters
+        ],
+        "quests": [
+            {
+                "title": quest.title,
+                "description": quest.description
+            }
+            for quest in quests
+        ],
+        "world_states": [
+            {
+                "name": ws.name,
+                "description": ws.description,
+                "locations": ws.locations or [],
+                "factions": ws.factions or []
+            }
+            for ws in world_states
+        ]
+    }
 
-CHARACTERS:
-"""
-    for char in characters:
-        context += f"\n- {char.name} (Level {char.level} {char.class_name}): {char.description}"
-        context += f"\n  Stats: STR {char.stats.get('strength', 0)}, INT {char.stats.get('intelligence', 0)}, AGI {char.stats.get('agility', 0)}, VIT {char.stats.get('vitality', 0)}"
-        if char.personality_traits:
-            context += f"\n  Personality: {char.personality_traits}"
-
-    context += "\n\nQUESTS:"
-    for quest in quests:
-        context += f"\n- {quest.title}: {quest.description}"
-        if quest.objectives:
-            context += "\n  Objectives: " + ", ".join([obj.get('text', '') for obj in quest.objectives if isinstance(obj, dict)])
-
-    context += "\n\nWORLD STATES:"
-    for ws in world_states:
-        context += f"\n- {ws.name}: {ws.description}"
-
-        if ws.locations:
-            context += f"\n  Locations ({len(ws.locations)}):"
-            for loc in ws.locations:
-                if isinstance(loc, dict):
-                    loc_name = loc.get('name', 'Unknown')
-                    loc_desc = loc.get('description', '')
-                    loc_type = loc.get('type', '')
-                    context += f"\n    • {loc_name}"
-                    if loc_type:
-                        context += f" ({loc_type})"
-                    if loc_desc:
-                        context += f": {loc_desc}"
-
-        if ws.factions:
-            context += f"\n  Factions ({len(ws.factions)}):"
-            for faction in ws.factions:
-                if isinstance(faction, dict):
-                    faction_name = faction.get('name', 'Unknown')
-                    faction_desc = faction.get('description', '')
-                    faction_align = faction.get('alignment', '')
-                    context += f"\n    • {faction_name}"
-                    if faction_align:
-                        context += f" ({faction_align})"
-                    if faction_desc:
-                        context += f": {faction_desc}"
-
-        if ws.timeline:
-            context += f"\n  Timeline ({len(ws.timeline)} events):"
-            for event in ws.timeline:
-                if isinstance(event, dict):
-                    event_date = event.get('date', '')
-                    event_name = event.get('event', '')
-                    event_desc = event.get('description', '')
-                    context += f"\n    • {event_date}: {event_name}"
-                    if event_desc:
-                        context += f" - {event_desc}"
-
-    # Generate outline with AI
+    # Generate outline with AI verification and refinement
     if not settings.ANTHROPIC_API_KEY:
         raise HTTPException(
             status_code=500,
@@ -228,126 +315,94 @@ CHARACTERS:
     import logging
     logger = logging.getLogger(__name__)
 
+    from app.agents.outline_refinement_graph import create_refinement_graph
+
     try:
-        client = Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+        logger.info(f"Starting AI outline generation and refinement (max {max_refinement_iterations} iterations, target score: {target_quality_score:.2%})")
 
-        ai_prompt = f"""{context}
-
-User Request: {prompt}
-
-Based on the characters, quests, and world states above, generate a detailed book outline in JSON format.
-
-CRITICAL: Use this EXACT structure with proper JSON syntax (no trailing commas):
-{{
-  "title": "Outline title",
-  "description": "Brief description of the story arc",
-  "structure": [
-    {{
-      "type": "act",
-      "title": "Act/Part title",
-      "description": "Act description",
-      "chapters": [
-        {{
-          "number": 1,
-          "title": "Chapter title",
-          "summary": "What happens in this chapter",
-          "scenes": [],
-          "related_quests": [],
-          "character_development": "How characters grow or change"
-        }}
-      ]
-    }}
-  ],
-  "notes": "Overall notes about the story structure, themes, and pacing"
-}}
-
-Note: Keep scenes array simple with just strings like ["Scene 1 description", "Scene 2 description"]
-
-IMPORTANT INSTRUCTIONS:
-1. The outline should contain approximately {num_chapters} chapters total across all acts. Divide the chapters appropriately across acts (typically 3-5 acts for a book).
-2. Respond with ONLY valid JSON. Do not include any text before or after the JSON object.
-3. Do not use markdown code blocks or any other formatting.
-4. Ensure all JSON strings are properly escaped and all arrays/objects have proper commas.
-5. Incorporate the existing characters, weave in the quests as story elements, and use the world states for setting and context."""
-
-        logger.info(f"Calling Anthropic API with prompt length: {len(ai_prompt)}")
-        response = client.messages.create(
-            model="claude-3-haiku-20240307",
-            max_tokens=4096,
-            system="You are a JSON generator. You must respond ONLY with valid, parseable JSON. Do not include any text, explanations, or markdown formatting outside the JSON structure.",
-            messages=[{"role": "user", "content": ai_prompt}]
+        # Create refinement graph
+        graph = create_refinement_graph(
+            max_iterations=max_refinement_iterations,
+            target_score=target_quality_score,
+            enable_ai_agents=enable_ai_verification
         )
-        logger.info(f"Received response from Anthropic API")
+
+        # Generate and refine outline
+        result = graph.generate_and_refine_outline(
+            project_data=project_data,
+            user_prompt=prompt,
+            requested_chapters=num_chapters
+        )
+
+        outline_data = result["outline"]
+        verification = result["verification"]
+        metadata = result["metadata"]
+
+        logger.info(f"Outline generation complete after {metadata['iterations']} iterations")
+        logger.info(f"Final quality score: {metadata['final_score']:.2%} ({metadata['quality_tier']})")
+
+        # Create verification summary for notes
+        verification_summary = f"""
+OUTLINE QUALITY REPORT
+======================
+Quality Tier: {metadata['quality_tier']}
+Final Score: {metadata['final_score']:.2%}
+Target Achieved: {'Yes' if metadata['target_achieved'] else 'No'}
+Refinement Iterations: {metadata['iterations']}/{max_refinement_iterations}
+
+Iteration History:
+{chr(10).join(f"  Iteration {h['iteration']}: {h['score']:.2%} ({h['quality_tier']}) - {h['passed_agents']}/{h['total_agents']} agents passed" for h in metadata['iteration_history'])}
+
+Top Issues:
+{chr(10).join(f"  - {issue}" for issue in verification['overall']['issues'][:5]) if verification['overall']['issues'] else '  None'}
+
+Top Suggestions:
+{chr(10).join(f"  - {suggestion}" for suggestion in verification['overall']['suggestions'][:5]) if verification['overall']['suggestions'] else '  None'}
+
+---
+Original Notes:
+{outline_data.get("notes", "")}
+"""
+
+        # Create outline from refined AI response
+        new_outline = Outline(
+            project_id=project_id,
+            title=outline_data.get("title", "AI Generated Outline"),
+            description=outline_data.get("description", ""),
+            structure=outline_data.get("structure", []),
+            notes=verification_summary,
+            version="1.0"
+        )
+
+        db.add(new_outline)
+        await db.commit()
+        await db.refresh(new_outline)
+
+        logger.info(f"Created outline {new_outline.id} with verification results")
+
+        # Return outline with metadata
+        return {
+            "outline": {
+                "id": str(new_outline.id),
+                "project_id": str(new_outline.project_id),
+                "title": new_outline.title,
+                "description": new_outline.description,
+                "structure": new_outline.structure,
+                "notes": new_outline.notes,
+                "version": new_outline.version,
+                "created_at": new_outline.created_at.isoformat() if new_outline.created_at else None,
+                "updated_at": new_outline.updated_at.isoformat() if new_outline.updated_at else None
+            },
+            "verification": verification,
+            "metadata": metadata
+        }
+
     except Exception as e:
-        logger.error(f"Error calling Anthropic API: {type(e).__name__}: {str(e)}", exc_info=True)
+        logger.error(f"Error generating outline: {type(e).__name__}: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=500,
             detail=f"Failed to generate outline with AI: {str(e)}"
         )
-
-    # Parse AI response
-    ai_text = response.content[0].text
-    logger.info(f"AI response length: {len(ai_text)}")
-
-    # Extract JSON from response
-    try:
-        # Try to find JSON in the response
-        json_start = ai_text.find('{')
-        json_end = ai_text.rfind('}') + 1
-        if json_start >= 0 and json_end > json_start:
-            json_str = ai_text[json_start:json_end]
-            logger.info(f"Attempting to parse JSON (length: {len(json_str)})")
-
-            # Try to fix common JSON issues
-            import re
-            # Remove trailing commas before closing brackets/braces
-            json_str = re.sub(r',(\s*[}\]])', r'\1', json_str)
-            # Remove comments if any
-            json_str = re.sub(r'//.*?\n', '', json_str)
-            json_str = re.sub(r'/\*.*?\*/', '', json_str, flags=re.DOTALL)
-
-            outline_data = json.loads(json_str)
-            logger.info(f"Successfully parsed outline JSON")
-        else:
-            logger.error(f"No JSON found in AI response. Full response: {ai_text}")
-            raise ValueError("No JSON found in response")
-    except json.JSONDecodeError as e:
-        logger.error(f"JSON decode error: {str(e)}")
-        logger.error(f"Failed JSON string (first 1000 chars): {json_str[:1000]}")
-        logger.error(f"Failed JSON string (around error): {json_str[max(0, e.pos-100):min(len(json_str), e.pos+100)]}")
-
-        # Save the full response to a temp file for debugging
-        import tempfile
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
-            f.write(json_str)
-            logger.error(f"Full failed JSON saved to: {f.name}")
-
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to parse AI response: {str(e)}. Check server logs for details."
-        )
-    except ValueError as e:
-        logger.error(f"Value error: {str(e)}")
-        logger.error(f"AI response: {ai_text}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to parse AI response: {str(e)}"
-        )
-
-    # Create outline from AI response
-    new_outline = Outline(
-        project_id=project_id,
-        title=outline_data.get("title", "AI Generated Outline"),
-        description=outline_data.get("description", ""),
-        structure=outline_data.get("structure", []),
-        notes=outline_data.get("notes", ""),
-        version="1.0"
-    )
-
-    db.add(new_outline)
-    await db.commit()
-    await db.refresh(new_outline)
-    return new_outline
 
 
 

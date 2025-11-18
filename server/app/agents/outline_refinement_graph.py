@@ -1,0 +1,498 @@
+"""LangGraph-based outline refinement orchestrator with iterative improvement."""
+
+from typing import Dict, List, Any, Optional, TypedDict, Annotated
+from anthropic import Anthropic
+from langgraph.graph import StateGraph, END
+from langgraph.prebuilt import ToolNode
+import operator
+import json
+
+from app.agents.outline_verification import (
+    OutlineVerificationOrchestrator,
+    VerificationResult
+)
+from app.config import settings
+
+
+class OutlineRefinementState(TypedDict):
+    """State for the outline refinement graph."""
+    # Input
+    project_data: Dict[str, Any]
+    user_prompt: str
+    requested_chapters: int
+    initial_outline: Optional[Dict[str, Any]]
+
+    # Processing state
+    current_outline: Dict[str, Any]
+    iteration: int
+    max_iterations: int
+
+    # Verification results
+    verification_results: Dict[str, Any]
+    overall_score: float
+    quality_tier: str
+
+    # Iteration history
+    iteration_history: Annotated[List[Dict[str, Any]], operator.add]
+
+    # Control flow
+    should_refine: bool
+    refinement_prompt: str
+    error_message: Optional[str]
+
+
+class OutlineRefinementGraph:
+    """LangGraph orchestrator for iterative outline refinement."""
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        max_iterations: int = 3,
+        target_score: float = 0.75,
+        enable_ai_agents: bool = True
+    ):
+        """
+        Initialize the refinement graph.
+
+        Args:
+            api_key: Anthropic API key
+            max_iterations: Maximum refinement iterations (prevents infinite loops)
+            target_score: Minimum acceptable quality score (0.0 to 1.0)
+            enable_ai_agents: Whether to use AI-powered verification agents
+        """
+        self.api_key = api_key or settings.ANTHROPIC_API_KEY
+        self.client = Anthropic(api_key=self.api_key)
+        self.max_iterations = max_iterations
+        self.target_score = target_score
+        self.enable_ai_agents = enable_ai_agents
+        self.orchestrator = OutlineVerificationOrchestrator(api_key=self.api_key)
+
+        # Build the graph
+        self.graph = self._build_graph()
+
+    def _build_graph(self) -> StateGraph:
+        """Build the LangGraph workflow."""
+        workflow = StateGraph(OutlineRefinementState)
+
+        # Add nodes
+        workflow.add_node("verify_outline", self._verify_outline_node)
+        workflow.add_node("evaluate_quality", self._evaluate_quality_node)
+        workflow.add_node("refine_outline", self._refine_outline_node)
+
+        # Set entry point
+        workflow.set_entry_point("verify_outline")
+
+        # Add edges
+        workflow.add_edge("verify_outline", "evaluate_quality")
+
+        # Conditional edge from evaluation
+        workflow.add_conditional_edges(
+            "evaluate_quality",
+            self._should_continue_refining,
+            {
+                "refine": "refine_outline",
+                "finish": END
+            }
+        )
+
+        # After refinement, go back to verification
+        workflow.add_edge("refine_outline", "verify_outline")
+
+        return workflow.compile()
+
+    def _verify_outline_node(self, state: OutlineRefinementState) -> OutlineRefinementState:
+        """Node: Run all verification agents on the current outline."""
+        print(f"[Iteration {state['iteration']}] Running verification agents...")
+
+        verification_results = self.orchestrator.verify_outline(
+            outline_data=state["current_outline"],
+            project_data=state["project_data"],
+            user_prompt=state["user_prompt"],
+            requested_chapters=state["requested_chapters"],
+            enable_ai_agents=self.enable_ai_agents
+        )
+
+        state["verification_results"] = verification_results
+        state["overall_score"] = verification_results["overall"]["score"]
+        state["quality_tier"] = verification_results["overall"]["details"]["quality_tier"]
+
+        print(f"[Iteration {state['iteration']}] Verification complete. Score: {state['overall_score']:.2%}")
+
+        return state
+
+    def _evaluate_quality_node(self, state: OutlineRefinementState) -> OutlineRefinementState:
+        """Node: Evaluate if the outline meets quality standards."""
+        print(f"[Iteration {state['iteration']}] Evaluating quality...")
+
+        overall_score = state["overall_score"]
+        iteration = state["iteration"]
+        max_iterations = state["max_iterations"]
+
+        # Record iteration in history
+        iteration_record = {
+            "iteration": iteration,
+            "score": overall_score,
+            "quality_tier": state["quality_tier"],
+            "passed_agents": state["verification_results"]["summary"]["passed_agents"],
+            "total_agents": state["verification_results"]["summary"]["total_agents"]
+        }
+
+        # Initialize iteration_history if needed
+        if "iteration_history" not in state:
+            state["iteration_history"] = []
+        state["iteration_history"].append(iteration_record)
+
+        # Determine if refinement is needed
+        if overall_score >= self.target_score:
+            print(f"✓ Quality target achieved: {overall_score:.2%} >= {self.target_score:.2%}")
+            state["should_refine"] = False
+        elif iteration >= max_iterations:
+            print(f"⚠ Max iterations reached ({max_iterations}). Stopping with score: {overall_score:.2%}")
+            state["should_refine"] = False
+        else:
+            print(f"→ Quality below target ({overall_score:.2%} < {self.target_score:.2%}). Refining...")
+            state["should_refine"] = True
+
+            # Generate refinement prompt
+            state["refinement_prompt"] = self._generate_refinement_prompt(state)
+
+        return state
+
+    def _should_continue_refining(self, state: OutlineRefinementState) -> str:
+        """Conditional edge: Decide whether to refine or finish."""
+        return "refine" if state["should_refine"] else "finish"
+
+    def _generate_refinement_prompt(self, state: OutlineRefinementState) -> str:
+        """Generate a detailed prompt for outline refinement based on verification results."""
+        verification = state["verification_results"]
+
+        # Collect failed agents and their issues
+        failed_agents = [
+            result for result in verification["individual_results"]
+            if not result["passed"]
+        ]
+
+        refinement_sections = []
+
+        refinement_sections.append(f"""QUALITY ANALYSIS:
+Current Score: {state['overall_score']:.2%}
+Target Score: {self.target_score:.2%}
+Quality Tier: {state['quality_tier']}
+Iteration: {state['iteration']}/{state['max_iterations']}""")
+
+        # Add specific issues from failed agents
+        if failed_agents:
+            refinement_sections.append("\nFAILED VERIFICATION CHECKS:")
+            for agent in failed_agents:
+                refinement_sections.append(f"\n{agent['agent_name']} (Score: {agent['score']:.2%}):")
+                for issue in agent['issues'][:3]:  # Top 3 issues per agent
+                    refinement_sections.append(f"  ✗ {issue}")
+                for suggestion in agent['suggestions'][:2]:  # Top 2 suggestions per agent
+                    refinement_sections.append(f"  → {suggestion}")
+
+        # Add overall suggestions
+        if verification["overall"]["suggestions"]:
+            refinement_sections.append("\nPRIORITY IMPROVEMENTS:")
+            for suggestion in verification["overall"]["suggestions"][:5]:
+                refinement_sections.append(f"  • {suggestion}")
+
+        return "\n".join(refinement_sections)
+
+    def _refine_outline_node(self, state: OutlineRefinementState) -> OutlineRefinementState:
+        """Node: Use AI to refine the outline based on verification feedback."""
+        print(f"[Iteration {state['iteration']}] Refining outline with AI feedback...")
+
+        # Prepare refinement prompt
+        current_outline_json = json.dumps(state["current_outline"], indent=2)
+
+        refinement_prompt = f"""You are refining a book outline based on quality verification feedback.
+
+ORIGINAL USER REQUEST:
+{state['user_prompt']}
+
+CURRENT OUTLINE:
+{current_outline_json}
+
+{state['refinement_prompt']}
+
+INSTRUCTIONS:
+1. Fix the issues identified above while preserving the core story
+2. Maintain the exact JSON structure
+3. Ensure approximately {state['requested_chapters']} chapters total
+4. Incorporate project elements: characters, quests, world states
+5. Improve areas that scored poorly
+
+Respond with ONLY the refined outline in valid JSON format (no markdown, no explanations)."""
+
+        try:
+            response = self.client.messages.create(
+                model="claude-3-5-sonnet-20241022",  # Use better model for refinement
+                max_tokens=8192,
+                system="You are a book outline refinement expert. Respond ONLY with valid JSON.",
+                messages=[{"role": "user", "content": refinement_prompt}]
+            )
+
+            result_text = response.content[0].text
+
+            # Extract JSON
+            json_start = result_text.find('{')
+            json_end = result_text.rfind('}') + 1
+
+            if json_start >= 0 and json_end > json_start:
+                json_str = result_text[json_start:json_end]
+
+                # Clean JSON
+                import re
+                json_str = re.sub(r',(\s*[}\]])', r'\1', json_str)
+
+                refined_outline = json.loads(json_str)
+
+                print(f"✓ Outline refined successfully")
+                state["current_outline"] = refined_outline
+                state["iteration"] += 1
+                state["error_message"] = None
+
+            else:
+                raise ValueError("No valid JSON found in refinement response")
+
+        except Exception as e:
+            print(f"✗ Refinement failed: {str(e)}")
+            state["error_message"] = f"Refinement failed: {str(e)}"
+            state["should_refine"] = False  # Stop trying if refinement fails
+
+        return state
+
+    def generate_and_refine_outline(
+        self,
+        project_data: Dict[str, Any],
+        user_prompt: str,
+        requested_chapters: int = 10,
+        initial_outline: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """
+        Generate and iteratively refine an outline.
+
+        Args:
+            project_data: Project context (characters, quests, world states, genre, description)
+            user_prompt: User's request for the outline
+            requested_chapters: Number of chapters requested
+            initial_outline: Optional pre-generated outline to refine
+
+        Returns:
+            Dictionary with final outline and refinement metadata
+        """
+        # Generate initial outline if not provided
+        if initial_outline is None:
+            print("Generating initial outline...")
+            initial_outline = self._generate_initial_outline(
+                project_data, user_prompt, requested_chapters
+            )
+
+        # Initialize state
+        initial_state: OutlineRefinementState = {
+            "project_data": project_data,
+            "user_prompt": user_prompt,
+            "requested_chapters": requested_chapters,
+            "initial_outline": initial_outline,
+            "current_outline": initial_outline,
+            "iteration": 1,
+            "max_iterations": self.max_iterations,
+            "verification_results": {},
+            "overall_score": 0.0,
+            "quality_tier": "Unknown",
+            "iteration_history": [],
+            "should_refine": True,
+            "refinement_prompt": "",
+            "error_message": None
+        }
+
+        # Run the graph
+        print(f"\nStarting outline refinement process (max {self.max_iterations} iterations, target score: {self.target_score:.2%})...")
+        final_state = self.graph.invoke(initial_state)
+
+        # Prepare result
+        return {
+            "outline": final_state["current_outline"],
+            "verification": final_state["verification_results"],
+            "metadata": {
+                "iterations": final_state["iteration"],
+                "final_score": final_state["overall_score"],
+                "quality_tier": final_state["quality_tier"],
+                "target_achieved": final_state["overall_score"] >= self.target_score,
+                "iteration_history": final_state.get("iteration_history", []),
+                "error_message": final_state.get("error_message")
+            }
+        }
+
+    def _generate_initial_outline(
+        self,
+        project_data: Dict[str, Any],
+        user_prompt: str,
+        requested_chapters: int
+    ) -> Dict[str, Any]:
+        """Generate initial outline using AI (same logic as before)."""
+        # Build context string
+        context = self._build_context_string(project_data)
+
+        ai_prompt = f"""{context}
+
+User Request: {user_prompt}
+
+Based on the characters, quests, and world states above, generate a detailed book outline in JSON format.
+
+CRITICAL: Use this EXACT structure with proper JSON syntax (no trailing commas):
+{{
+  "title": "Outline title",
+  "description": "Brief description of the story arc",
+  "structure": [
+    {{
+      "type": "act",
+      "title": "Act/Part title",
+      "description": "Act description",
+      "chapters": [
+        {{
+          "number": 1,
+          "title": "Chapter title",
+          "summary": "What happens in this chapter",
+          "scenes": [],
+          "related_quests": [],
+          "character_development": "How characters grow or change"
+        }}
+      ]
+    }}
+  ],
+  "notes": "Overall notes about the story structure, themes, and pacing"
+}}
+
+Note: Keep scenes array simple with just strings like ["Scene 1 description", "Scene 2 description"]
+
+IMPORTANT INSTRUCTIONS:
+1. The outline should contain approximately {requested_chapters} chapters total across all acts
+2. Respond with ONLY valid JSON
+3. Do not use markdown code blocks
+4. Ensure all JSON strings are properly escaped
+5. Incorporate the existing characters, weave in the quests, and use the world states"""
+
+        response = self.client.messages.create(
+            model="claude-3-haiku-20240307",
+            max_tokens=4096,
+            system="You are a JSON generator. You must respond ONLY with valid, parseable JSON.",
+            messages=[{"role": "user", "content": ai_prompt}]
+        )
+
+        result_text = response.content[0].text
+
+        # Parse JSON
+        json_start = result_text.find('{')
+        json_end = result_text.rfind('}') + 1
+
+        if json_start >= 0 and json_end > json_start:
+            json_str = result_text[json_start:json_end]
+
+            # Clean JSON
+            import re
+            json_str = re.sub(r',(\s*[}\]])', r'\1', json_str)
+
+            return json.loads(json_str)
+        else:
+            raise ValueError("Failed to generate valid initial outline")
+
+    def _build_context_string(self, project_data: Dict[str, Any]) -> str:
+        """Build context string from project data."""
+        context_parts = []
+
+        # Project info
+        if "title" in project_data:
+            context_parts.append(f"Project: {project_data['title']}")
+        if "genre" in project_data:
+            context_parts.append(f"Genre: {project_data.get('genre', 'Not specified')}")
+        if "description" in project_data:
+            context_parts.append(f"Description: {project_data.get('description', 'None')}")
+
+        # Characters
+        characters = project_data.get("characters", [])
+        if characters:
+            context_parts.append("\nCHARACTERS:")
+            for char in characters:
+                context_parts.append(f"- {char.get('name')} (Level {char.get('level')} {char.get('class')}): {char.get('description')}")
+
+        # Quests
+        quests = project_data.get("quests", [])
+        if quests:
+            context_parts.append("\nQUESTS:")
+            for quest in quests:
+                context_parts.append(f"- {quest.get('title')}: {quest.get('description')}")
+
+        # World states
+        world_states = project_data.get("world_states", [])
+        if world_states:
+            context_parts.append("\nWORLD STATES:")
+            for ws in world_states:
+                context_parts.append(f"- {ws.get('name')}: {ws.get('description')}")
+
+                if ws.get("locations"):
+                    context_parts.append(f"  Locations ({len(ws['locations'])}):")
+                    for loc in ws["locations"][:5]:  # Limit to 5
+                        if isinstance(loc, dict):
+                            context_parts.append(f"    • {loc.get('name', 'Unknown')}")
+
+        return "\n".join(context_parts)
+
+    def verify_existing_outline(
+        self,
+        outline_data: Dict[str, Any],
+        project_data: Dict[str, Any],
+        user_context: str = "",
+        requested_chapters: int = 10
+    ) -> Dict[str, Any]:
+        """
+        Verify an existing outline (manual or AI-generated) without refinement.
+
+        Args:
+            outline_data: The outline to verify
+            project_data: Project context
+            user_context: Optional context about the outline
+            requested_chapters: Expected chapter count
+
+        Returns:
+            Verification results
+        """
+        print("Verifying existing outline...")
+
+        verification_results = self.orchestrator.verify_outline(
+            outline_data=outline_data,
+            project_data=project_data,
+            user_prompt=user_context,
+            requested_chapters=requested_chapters,
+            enable_ai_agents=self.enable_ai_agents
+        )
+
+        return {
+            "verification": verification_results,
+            "passed": verification_results["overall"]["passed"],
+            "score": verification_results["overall"]["score"],
+            "quality_tier": verification_results["overall"]["details"]["quality_tier"]
+        }
+
+
+def create_refinement_graph(
+    max_iterations: int = 3,
+    target_score: float = 0.75,
+    enable_ai_agents: bool = True
+) -> OutlineRefinementGraph:
+    """
+    Factory function to create a configured refinement graph.
+
+    Args:
+        max_iterations: Maximum refinement iterations (default: 3, prevents infinite loops)
+        target_score: Minimum acceptable quality score 0.0-1.0 (default: 0.75)
+        enable_ai_agents: Use AI-powered verification agents (default: True)
+
+    Returns:
+        Configured OutlineRefinementGraph instance
+    """
+    return OutlineRefinementGraph(
+        max_iterations=max_iterations,
+        target_score=target_score,
+        enable_ai_agents=enable_ai_agents
+    )
