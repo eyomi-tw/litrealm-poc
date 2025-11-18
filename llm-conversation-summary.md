@@ -130,6 +130,40 @@ Resolved "Failed to parse AI response" errors with comprehensive JSON parsing ut
 - `cd0af92` - "Add robust JSON parsing with comprehensive error handling"
 - `e29ac79` - "Use robust JSON parser in narrative quality agents"
 
+**7. Fixed Chapter Count Validation**
+Critical fix to ensure outline generation produces exactly the requested number of chapters:
+
+- **Issue**: User requested 15 chapters but got 8, which passed validation due to 15-20% tolerance
+- **Fix** ([outline_verification.py](server/app/agents/outline_verification.py)):
+  - **PacingAnalyzerAgent**: Removed 20% tolerance, now requires exact chapter count match
+    - Score set to 0.0 (automatic failure) if count doesn't match requested
+  - **LengthValidatorAgent**: Removed 15% tolerance, requires exact match
+    - Changed pass threshold from 0.8 to 1.0 (perfect match only)
+    - Score set to 0.0 if count doesn't match
+  - Improved error messages to show expected vs actual counts
+  - Better suggestions specifying exact target chapter count
+
+**Impact**: Outline refinement will now reject and regenerate outlines until they have exactly the requested number of chapters, ensuring user requirements are met precisely.
+
+**Git Commit**: `b6a28b7` - "Fix chapter count validation to require exact match"
+
+**8. Quest Creation Debugging**
+Added comprehensive debugging for AI quest generation:
+
+- **Issue**: "Failed to parse AI response" error when generating quests with AI
+- **Improvements** ([ProjectDetailPage.tsx:468-510](client/src/pages/ProjectDetailPage.tsx)):
+  - Added detailed console logging at each parsing stage
+  - Handle markdown code blocks (```json ... ```)
+  - Remove trailing commas before parsing
+  - Provide specific error messages showing what failed
+  - Log raw AI response, extracted JSON, and parsed data
+
+**Next Steps**: User should check browser console for `[Quest AI]` logs to diagnose parsing issues
+
+**Git Commits**:
+- `ecedf6a` - "Add comprehensive debug logging to quest creation endpoint"
+- `a7ac75d` - "Improve AI quest generation JSON parsing with better error handling"
+
 ---
 
 ## Previous Session: Chapter Completion Feature
