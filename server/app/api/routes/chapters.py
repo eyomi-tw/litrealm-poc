@@ -633,12 +633,13 @@ async def complete_chapter(
     for char in characters:
         character_states.append({
             "character_id": char.id,
-            "character_name": char.name,
+            "name": char.name,
             "level": char.level,
-            "class": char.class_name,
+            "class_name": char.class_name,
             "stats": char.stats,
             "skills": char.skills or [],
             "inventory": char.inventory or [],
+            "personality_traits": char.personality_traits,
             "notes": f"State at end of chapter: {chapter.title}"
         })
 
