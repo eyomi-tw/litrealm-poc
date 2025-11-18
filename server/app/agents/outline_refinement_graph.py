@@ -16,6 +16,7 @@ from app.agents.llm_config import (
     DEFAULT_AGENT_CONFIG,
     create_llm_client
 )
+from app.agents.json_parser import extract_and_parse_json, validate_outline_structure
 from app.config import settings
 
 
@@ -254,26 +255,19 @@ Respond with ONLY the refined outline in valid JSON format (no markdown, no expl
                 system_prompt="You are a book outline refinement expert. Respond ONLY with valid JSON."
             )
 
-            # Extract JSON
-            json_start = result_text.find('{')
-            json_end = result_text.rfind('}') + 1
+            # Extract and parse JSON with robust error handling
+            refined_outline = extract_and_parse_json(result_text, fallback_on_error=False)
 
-            if json_start >= 0 and json_end > json_start:
-                json_str = result_text[json_start:json_end]
+            # Validate structure
+            is_valid, errors = validate_outline_structure(refined_outline)
+            if not is_valid:
+                print(f"⚠ Refined outline has structural issues: {errors}")
+                # Still use it, but note the issues
 
-                # Clean JSON
-                import re
-                json_str = re.sub(r',(\s*[}\]])', r'\1', json_str)
-
-                refined_outline = json.loads(json_str)
-
-                print(f"✓ Outline refined successfully")
-                state["current_outline"] = refined_outline
-                state["iteration"] += 1
-                state["error_message"] = None
-
-            else:
-                raise ValueError("No valid JSON found in refinement response")
+            print(f"✓ Outline refined successfully")
+            state["current_outline"] = refined_outline
+            state["iteration"] += 1
+            state["error_message"] = None
 
         except Exception as e:
             print(f"✗ Refinement failed: {str(e)}")
@@ -403,20 +397,15 @@ IMPORTANT INSTRUCTIONS:
             system_prompt="You are a JSON generator. You must respond ONLY with valid, parseable JSON."
         )
 
-        # Parse JSON
-        json_start = result_text.find('{')
-        json_end = result_text.rfind('}') + 1
-
-        if json_start >= 0 and json_end > json_start:
-            json_str = result_text[json_start:json_end]
-
-            # Clean JSON
-            import re
-            json_str = re.sub(r',(\s*[}\]])', r'\1', json_str)
-
-            return json.loads(json_str)
-        else:
-            raise ValueError("Failed to generate valid initial outline")
+        # Parse JSON with robust error handling
+        try:
+            return extract_and_parse_json(result_text, fallback_on_error=False)
+        except ValueError as e:
+            # Log the error with more context
+            print(f"Failed to parse initial outline: {str(e)}")
+            print(f"Response length: {len(result_text)} characters")
+            print(f"Response preview: {result_text[:500]}...")
+            raise ValueError(f"Failed to generate valid initial outline: {str(e)}")
 
     def _build_context_string(self, project_data: Dict[str, Any]) -> str:
         """Build context string from project data."""
