@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { chaptersApi } from '../services/api';
-import type { Chapter, ChapterSnapshot } from '../types';
+import { chaptersApi, outlinesApi } from '../services/api';
+import type { Chapter, ChapterSnapshot, Outline } from '../types';
 import CharacterStateCard from '../components/snapshots/CharacterStateCard';
 
 export default function ChapterEditorPage() {
   const { projectId, chapterId } = useParams<{ projectId: string; chapterId: string }>();
   const navigate = useNavigate();
   const [chapter, setChapter] = useState<Chapter | null>(null);
+  const [outline, setOutline] = useState<Outline | null>(null);
   const [content, setContent] = useState('');
   const [title, setTitle] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -15,6 +16,7 @@ export default function ChapterEditorPage() {
   const [isCompleting, setIsCompleting] = useState(false);
   const [snapshots, setSnapshots] = useState<ChapterSnapshot[]>([]);
   const [showSnapshots, setShowSnapshots] = useState(false);
+  const [targetWordCount, setTargetWordCount] = useState(450);
 
   useEffect(() => {
     if (chapterId) {
@@ -22,6 +24,16 @@ export default function ChapterEditorPage() {
         setChapter(data);
         setContent(data.content);
         setTitle(data.title);
+
+        // Load outline if chapter is linked to one
+        if (data.outline_id) {
+          outlinesApi.get(data.outline_id).then((outlineData) => {
+            setOutline(outlineData);
+          }).catch(() => {
+            // Outline might have been deleted
+            setOutline(null);
+          });
+        }
       });
       // Load snapshots
       chaptersApi.getSnapshots(chapterId).then((data) => {
@@ -69,7 +81,7 @@ export default function ChapterEditorPage() {
 
     setIsGenerating(true);
     try {
-      const generatedChapter = await chaptersApi.generateContent(chapterId, projectId);
+      const generatedChapter = await chaptersApi.generateContent(chapterId, projectId, targetWordCount);
       setContent(generatedChapter.content);
 
       // Reload snapshots after generation
@@ -126,25 +138,42 @@ export default function ChapterEditorPage() {
         >
           ← Back to Project
         </button>
-        <div className="flex gap-3">
+        <div className="flex gap-3 items-center">
           {chapter.summary && (
-            <button
-              onClick={handleGenerateContent}
-              disabled={isGenerating || isSaving || isCompleting}
-              className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 disabled:opacity-50 flex items-center gap-2"
-            >
-              {isGenerating ? (
-                <>
-                  <svg className="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg>
-                  Generating...
-                </>
-              ) : (
-                <>✨ Generate with AI</>
-              )}
-            </button>
+            <>
+              <div className="flex items-center gap-2">
+                <label htmlFor="wordCount" className="text-sm text-gray-700 whitespace-nowrap">
+                  Target Words:
+                </label>
+                <input
+                  id="wordCount"
+                  type="number"
+                  min="100"
+                  max="5000"
+                  value={targetWordCount}
+                  onChange={(e) => setTargetWordCount(Math.max(100, Math.min(5000, parseInt(e.target.value) || 450)))}
+                  className="w-20 px-2 py-1 border border-gray-300 rounded text-sm"
+                  disabled={isGenerating || isSaving || isCompleting}
+                />
+              </div>
+              <button
+                onClick={handleGenerateContent}
+                disabled={isGenerating || isSaving || isCompleting}
+                className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 disabled:opacity-50 flex items-center gap-2"
+              >
+                {isGenerating ? (
+                  <>
+                    <svg className="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    Generating...
+                  </>
+                ) : (
+                  <>✨ Generate with AI</>
+                )}
+              </button>
+            </>
           )}
           <button
             onClick={handleCompleteChapter}
@@ -171,6 +200,34 @@ export default function ChapterEditorPage() {
           className="w-full text-3xl font-bold mb-6 border-none focus:ring-0 focus:outline-none"
           placeholder="Chapter Title"
         />
+
+        {/* Outline Metadata */}
+        {chapter.outline_id && outline && (
+          <div className="mb-6 p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
+            <div className="flex items-center gap-2 mb-2">
+              <span className="text-xl">📖</span>
+              <h4 className="font-semibold text-sm text-purple-900">Part of Outline</h4>
+            </div>
+            <div className="text-sm text-purple-800">
+              <div className="font-medium">{outline.title}</div>
+              {chapter.act_number !== null && chapter.outline_chapter_number !== null && (
+                <div className="mt-1 text-purple-700">
+                  {(() => {
+                    // Find the act and chapter info from outline structure
+                    const act = outline.structure.find((s: any) =>
+                      s.type === 'act' && s.chapters?.some((c: any) => c.number === chapter.outline_chapter_number)
+                    );
+                    if (act) {
+                      return `${act.title} • Chapter ${chapter.outline_chapter_number}`;
+                    }
+                    return `Act ${chapter.act_number} • Chapter ${chapter.outline_chapter_number}`;
+                  })()}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {chapter.summary && (
           <div className="mb-6 p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
             <h4 className="font-semibold text-sm text-blue-900 mb-1">Summary</h4>

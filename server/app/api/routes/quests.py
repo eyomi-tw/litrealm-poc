@@ -54,7 +54,7 @@ async def create_quest(
     await verify_project_access(quest_data.project_id, current_user, db)
 
     # Convert Pydantic enum to SQLAlchemy enum
-    status_value = QuestStatus(quest_data.status.value)
+    status_value = QuestStatus(quest_data.status.value if hasattr(quest_data.status, 'value') else quest_data.status)
 
     new_quest = Quest(
         project_id=quest_data.project_id,
@@ -142,7 +142,8 @@ async def update_quest(
 
     # Handle status update and completed_at
     if "status" in update_data:
-        status_value = QuestStatus(update_data["status"].value)
+        status_enum = update_data["status"]
+        status_value = QuestStatus(status_enum.value if hasattr(status_enum, 'value') else status_enum)
         setattr(quest, "status", status_value)
 
         # Set completed_at if status is completed

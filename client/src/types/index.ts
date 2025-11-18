@@ -22,11 +22,14 @@ export interface Project {
 export interface Chapter {
   id: string;
   project_id: string;
+  outline_id: string | null;
   title: string;
   content: string;
   order: number;
   summary: string | null;
   word_count: number;
+  act_number: number | null;
+  outline_chapter_number: number | null;
   created_at: string;
   updated_at: string;
 }

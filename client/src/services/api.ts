@@ -115,9 +115,9 @@ export const chaptersApi = {
     await api.delete(`/chapters/${id}`);
   },
 
-  generateContent: async (chapterId: string, projectId: string): Promise<Chapter> => {
+  generateContent: async (chapterId: string, projectId: string, targetWordCount: number = 450): Promise<Chapter> => {
     const response = await api.post(`/chapters/${chapterId}/generate-content`, null, {
-      params: { project_id: projectId },
+      params: { project_id: projectId, target_word_count: targetWordCount },
     });
     return response.data;
   },
@@ -242,15 +242,20 @@ export const outlinesApi = {
     await api.delete(`/outlines/${id}`);
   },
 
-  generateWithAI: async (projectId: string, prompt: string): Promise<Outline> => {
+  generateWithAI: async (projectId: string, prompt: string, numChapters: number = 10): Promise<Outline> => {
     const response = await api.post('/outlines/generate-ai', null, {
-      params: { project_id: projectId, prompt },
+      params: { project_id: projectId, prompt, num_chapters: numChapters },
     });
     return response.data;
   },
 
   generateChapters: async (outlineId: string): Promise<{ message: string; chapters_created: number; chapter_ids: string[] }> => {
     const response = await api.post(`/outlines/${outlineId}/generate-chapters`);
+    return response.data;
+  },
+
+  generateAllContent: async (outlineId: string, totalWordCount: number = 40000): Promise<{ message: string; chapters_processed: number; chapters_failed: number; total_chapters: number; results: Array<{ chapter_id: string; chapter_title: string; status: string; word_count?: number; error?: string }> }> => {
+    const response = await api.post(`/outlines/${outlineId}/generate-all-content?total_word_count=${totalWordCount}`);
     return response.data;
   },
 };

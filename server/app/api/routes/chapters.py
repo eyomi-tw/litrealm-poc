@@ -13,6 +13,7 @@ from app.models.character import Character
 from app.models.quest import Quest
 from app.models.world_state import WorldState
 from app.models.chapter_snapshot import ChapterSnapshot, SnapshotType
+from app.models.outline import Outline
 from app.schemas.chapter import ChapterCreate, ChapterUpdate, ChapterResponse
 from app.utils.auth import get_current_active_user
 from app.cache.utils import (
@@ -85,6 +86,19 @@ async def create_chapter(
     """
     # Verify project access
     await verify_project_access(chapter_data.project_id, current_user, db)
+
+    # Reorder existing chapters if inserting at a specific position
+    # Increment the order of all chapters at or after the new chapter's position
+    result = await db.execute(
+        select(Chapter).where(
+            Chapter.project_id == chapter_data.project_id,
+            Chapter.order >= chapter_data.order
+        )
+    )
+    chapters_to_reorder = result.scalars().all()
+
+    for chapter in chapters_to_reorder:
+        chapter.order += 1
 
     new_chapter = Chapter(
         project_id=chapter_data.project_id,
@@ -279,6 +293,7 @@ async def delete_chapter(
 async def generate_chapter_content(
     chapter_id: str,
     project_id: str,
+    target_word_count: int = 450,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db)
 ) -> Chapter:
@@ -354,6 +369,14 @@ async def generate_chapter_content(
     )
     world_states = world_states_result.scalars().all()
 
+    # Get outline if chapter is linked to one
+    outline = None
+    if chapter.outline_id:
+        outline_result = await db.execute(
+            select(Outline).where(Outline.id == chapter.outline_id)
+        )
+        outline = outline_result.scalar_one_or_none()
+
     # Create START snapshot (capture current state before generation)
     character_states = [
         {
@@ -411,6 +434,7 @@ async def generate_chapter_content(
 
     # Build context for AI
     previous_chapters = [ch for ch in all_chapters if ch.order < chapter.order]
+    future_chapters = [ch for ch in all_chapters if ch.order > chapter.order]
 
     # Create detailed context
     context_parts = [
@@ -418,11 +442,49 @@ async def generate_chapter_content(
         f"Genre: {project.genre}",
         f"Description: {project.description}",
         "",
+    ]
+
+    # Add outline structure if available
+    if outline:
+        context_parts.append(f"# Book Outline: {outline.title}")
+        if outline.description:
+            context_parts.append(f"{outline.description}")
+
+        # Add act structure from outline
+        if outline.structure:
+            context_parts.append("\n## Story Structure:")
+            for act in outline.structure:
+                act_type = act.get('type', 'Act')
+                act_title = act.get('title', 'Untitled')
+                context_parts.append(f"\n### {act_type}: {act_title}")
+                if act.get('description'):
+                    context_parts.append(f"{act.get('description')}")
+
+                # Show chapter summaries in this act
+                act_chapters = act.get('chapters', [])
+                if act_chapters:
+                    context_parts.append(f"Chapters in this {act_type.lower()}:")
+                    for ch_info in act_chapters[:10]:  # Limit to first 10
+                        ch_num = ch_info.get('number', '?')
+                        ch_title = ch_info.get('title', 'Untitled')
+                        ch_summary = ch_info.get('summary', '')
+
+                        # Highlight the current chapter
+                        if chapter.outline_chapter_number == ch_num:
+                            context_parts.append(f"  ► Chapter {ch_num}: {ch_title} [CURRENT CHAPTER]")
+                        else:
+                            context_parts.append(f"  • Chapter {ch_num}: {ch_title}")
+
+                        if ch_summary and len(ch_summary) < 200:
+                            context_parts.append(f"    {ch_summary}")
+        context_parts.append("")
+
+    context_parts.extend([
         f"# Current Chapter: {chapter.title}",
         f"Chapter Number: {chapter.order + 1}",
         f"Summary: {chapter.summary}",
         "",
-    ]
+    ])
 
     # Add previous chapters for continuity
     if previous_chapters:
@@ -433,6 +495,15 @@ async def generate_chapter_content(
                 context_parts.append(f"Summary: {prev_ch.summary}")
             if prev_ch.content and len(prev_ch.content) > 200:
                 context_parts.append(f"Excerpt: {prev_ch.content[:200]}...")
+        context_parts.append("")
+
+    # Add upcoming chapters for foreshadowing
+    if future_chapters:
+        context_parts.append("# Upcoming Chapters (for setup and foreshadowing):")
+        for future_ch in future_chapters[:3]:  # Next 3 chapters for context
+            context_parts.append(f"\n## {future_ch.title}")
+            if future_ch.summary:
+                context_parts.append(f"Summary: {future_ch.summary}")
         context_parts.append("")
 
     # Add characters
@@ -469,13 +540,57 @@ async def generate_chapter_content(
             context_parts.append(f"\n## {ws.name}")
             if ws.description:
                 context_parts.append(f"{ws.description}")
+
             if ws.locations:
-                context_parts.append(f"Key Locations: {', '.join([loc.get('name', '') for loc in ws.locations[:5]])}")
+                context_parts.append(f"\nLocations ({len(ws.locations)}):")
+                for loc in ws.locations:
+                    if isinstance(loc, dict):
+                        loc_name = loc.get('name', 'Unknown')
+                        loc_desc = loc.get('description', '')
+                        loc_type = loc.get('type', '')
+                        loc_info = f"  • {loc_name}"
+                        if loc_type:
+                            loc_info += f" ({loc_type})"
+                        if loc_desc:
+                            loc_info += f": {loc_desc}"
+                        context_parts.append(loc_info)
+
+            if ws.factions:
+                context_parts.append(f"\nFactions ({len(ws.factions)}):")
+                for faction in ws.factions:
+                    if isinstance(faction, dict):
+                        faction_name = faction.get('name', 'Unknown')
+                        faction_desc = faction.get('description', '')
+                        faction_align = faction.get('alignment', '')
+                        faction_info = f"  • {faction_name}"
+                        if faction_align:
+                            faction_info += f" ({faction_align})"
+                        if faction_desc:
+                            faction_info += f": {faction_desc}"
+                        context_parts.append(faction_info)
+
+            if ws.timeline:
+                context_parts.append(f"\nTimeline ({len(ws.timeline)} events):")
+                for event in ws.timeline:
+                    if isinstance(event, dict):
+                        event_date = event.get('date', '')
+                        event_name = event.get('event', '')
+                        event_desc = event.get('description', '')
+                        event_info = f"  • {event_date}: {event_name}"
+                        if event_desc:
+                            event_info += f" - {event_desc}"
+                        context_parts.append(event_info)
         context_parts.append("")
 
     context = "\n".join(context_parts)
 
     # Create AI prompt
+    outline_instruction = ""
+    if outline:
+        outline_instruction = f"""
+9. Follow the book outline structure and ensure this chapter serves its role in the overall story arc
+10. Set up and foreshadow elements that will be important in upcoming chapters"""
+
     prompt = f"""You are a creative writing assistant for a {project.genre} story.
 
 {context}
@@ -489,18 +604,51 @@ Write the full content for the chapter "{chapter.title}" based on the summary pr
 3. Develop characters authentically based on their established personalities and stats
 4. Progress any relevant quests naturally
 5. Use the world setting and locations appropriately
-6. Write approximately 1500-2500 words
+6. Write approximately {target_word_count} words
 7. Include dialogue, action, and description
-8. Ensure the chapter flows well and ends with a natural conclusion or cliffhanger
+8. Ensure the chapter flows well and ends with a natural conclusion or cliffhanger{outline_instruction}
 
 # Chapter Summary to Base Content On:
 {chapter.summary}
 
 Please write the chapter content now:"""
 
-    # Generate content using AI
+    # Generate content using AI with retry logic
     story_agent = StoryAgent()
-    result = await story_agent.ainvoke(prompt, context={})
+    max_retries = 3
+    retry_count = 0
+    last_error = None
+
+    while retry_count < max_retries:
+        try:
+            result = await story_agent.ainvoke(prompt, context={})
+            break  # Success, exit retry loop
+        except Exception as e:
+            last_error = e
+            retry_count += 1
+            error_str = str(e)
+
+            # Check if it's a retryable error (overloaded, rate limit, timeout)
+            is_retryable = any(x in error_str.lower() for x in ['overloaded', 'rate_limit', 'timeout', '529'])
+
+            if retry_count < max_retries and is_retryable:
+                import asyncio
+                wait_time = 2 ** retry_count  # Exponential backoff: 2, 4, 8 seconds
+                print(f"AI generation attempt {retry_count} failed: {error_str}. Retrying in {wait_time}s...")
+                await asyncio.sleep(wait_time)
+            else:
+                # Non-retryable error or max retries reached
+                print(f"AI generation failed after {retry_count} attempts: {error_str}")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"AI service temporarily unavailable. Please try again in a few moments. Error: {error_str}"
+                )
+
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to generate content after multiple retries. Please try again later."
+        )
 
     # Update chapter with generated content
     chapter.content = result["response"]

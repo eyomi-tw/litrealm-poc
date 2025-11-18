@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useProjectStore } from '../stores/useProjectStore';
 import { agentApi, outlinesApi } from '../services/api';
@@ -88,6 +88,7 @@ export default function ProjectDetailPage() {
   const [showOutlineModal, setShowOutlineModal] = useState(false);
   const [outlineMode, setOutlineMode] = useState<'manual' | 'ai'>('manual');
   const [aiOutlinePrompt, setAiOutlinePrompt] = useState('');
+  const [aiOutlineNumChapters, setAiOutlineNumChapters] = useState(10);
   const [aiOutlineLoading, setAiOutlineLoading] = useState(false);
   const [manualOutlineForm, setManualOutlineForm] = useState({
     title: '',
@@ -110,6 +111,18 @@ export default function ProjectDetailPage() {
         ],
       },
     ],
+  });
+
+  // Chapter modal state
+  const [showChapterModal, setShowChapterModal] = useState(false);
+  const [chapterForm, setChapterForm] = useState({
+    title: '',
+    summary: '',
+    outline_id: null as string | null,
+    act_number: null as number | null,
+    outline_chapter_number: null as number | null,
+    insertPosition: 'end' as 'beginning' | 'end' | 'after',
+    insertAfterChapterId: null as string | null,
   });
 
   useEffect(() => {
@@ -136,18 +149,48 @@ export default function ProjectDetailPage() {
     setAiLoading(false);
   };
 
-  const handleCreateChapter = async () => {
-    if (!id) return;
-    const title = prompt('Chapter title:');
-    if (!title) return;
+  const handleCreateChapter = () => {
+    setShowChapterModal(true);
+    setChapterForm({
+      title: '',
+      summary: '',
+      outline_id: null,
+      act_number: null,
+      outline_chapter_number: null,
+      insertPosition: 'end' as 'beginning' | 'end' | 'after',
+      insertAfterChapterId: null as string | null,
+    });
+  };
+
+  const handleChapterSubmit = async () => {
+    if (!id || !chapterForm.title) return;
+
+    // Calculate the order based on insert position
+    let order = chapters.length; // Default: end
+
+    if (chapterForm.insertPosition === 'beginning') {
+      order = 0;
+    } else if (chapterForm.insertPosition === 'after' && chapterForm.insertAfterChapterId) {
+      const afterChapter = chapters.find((ch: any) => ch.id === chapterForm.insertAfterChapterId);
+      if (afterChapter) {
+        order = afterChapter.order + 1;
+      }
+    }
+
     await createChapter({
       project_id: id,
-      title,
+      title: chapterForm.title,
       content: '',
-      order: chapters.length,
-      summary: null,
+      order: order,
+      summary: chapterForm.summary || null,
       word_count: 0,
+      outline_id: chapterForm.outline_id,
+      act_number: chapterForm.act_number,
+      outline_chapter_number: chapterForm.outline_chapter_number,
     });
+
+    setShowChapterModal(false);
+    fetchChapters(id);
   };
 
   const handleCreateCharacter = () => {
@@ -565,9 +608,10 @@ export default function ProjectDetailPage() {
     if (!id || !aiOutlinePrompt.trim()) return;
     setAiOutlineLoading(true);
     try {
-      await generateOutlineWithAI(id, aiOutlinePrompt);
+      await generateOutlineWithAI(id, aiOutlinePrompt, aiOutlineNumChapters);
       setShowOutlineModal(false);
       setAiOutlinePrompt('');
+      setAiOutlineNumChapters(10); // Reset to default
       await fetchOutlines(id); // Refresh the outlines list
     } catch (error: any) {
       console.error('AI outline generation error:', error);
@@ -586,6 +630,60 @@ export default function ProjectDetailPage() {
     } catch (error) {
       console.error('Generate chapters error:', error);
       alert('Error generating chapters from outline');
+    }
+  };
+
+  const handleGenerateAllChapterContent = async (outlineId: string, outlineTitle: string) => {
+    if (!id) return;
+
+    // Prompt for total word count
+    const wordCountInput = window.prompt(
+      `Enter the total target word count for all chapters in "${outlineTitle}".\n\n` +
+      `This will be distributed evenly across all empty chapters.\n\n` +
+      `Default: 40000 words`,
+      '40000'
+    );
+
+    if (wordCountInput === null) return; // User cancelled
+
+    const totalWordCount = parseInt(wordCountInput) || 40000;
+
+    if (totalWordCount < 500) {
+      alert('Total word count must be at least 500 words.');
+      return;
+    }
+
+    const confirmGenerate = window.confirm(
+      `This will generate AI content for all empty chapters in "${outlineTitle}".\n\n` +
+      `Target total: ${totalWordCount.toLocaleString()} words\n\n` +
+      `This may take several minutes depending on the number of chapters.\n\nContinue?`
+    );
+
+    if (!confirmGenerate) return;
+
+    try {
+      const result = await outlinesApi.generateAllContent(outlineId, totalWordCount);
+
+      if (result.chapters_failed > 0) {
+        alert(
+          `Generation completed with some errors:\n` +
+          `✓ ${result.chapters_processed} chapters generated successfully\n` +
+          `✗ ${result.chapters_failed} chapters failed\n\n` +
+          `Check the console for details.`
+        );
+        console.log('Generation results:', result.results);
+      } else {
+        alert(
+          `Successfully generated content for ${result.chapters_processed} chapters!\n\n` +
+          `You can now review and edit the generated content.`
+        );
+      }
+
+      await fetchChapters(id);
+    } catch (error: any) {
+      console.error('Bulk generation error:', error);
+      const errorMessage = error.response?.data?.detail || error.message || 'Error generating chapter content';
+      alert(`Failed to generate chapter content:\n${errorMessage}`);
     }
   };
 
@@ -795,35 +893,192 @@ export default function ProjectDetailPage() {
               Add Chapter
             </button>
           </div>
-          <div className="space-y-4">
-            {chapters.map((chapter) => (
-              <div
-                key={chapter.id}
-                className="bg-white p-4 rounded-lg shadow hover:shadow-lg transition-shadow"
-              >
-                <div className="flex justify-between items-start">
-                  <Link
-                    to={`/projects/${id}/chapters/${chapter.id}`}
-                    className="flex-1"
-                  >
-                    <h3 className="font-bold text-lg hover:text-indigo-600">{chapter.title}</h3>
-                    <p className="text-gray-600 text-sm mt-1">{chapter.summary}</p>
-                    <span className="text-xs text-gray-500">{chapter.word_count} words</span>
-                  </Link>
-                  <button
-                    onClick={(e) => {
-                      e.preventDefault();
-                      if (window.confirm(`Are you sure you want to delete "${chapter.title}"?`)) {
-                        deleteChapter(chapter.id);
-                      }
-                    }}
-                    className="ml-4 text-red-600 hover:text-red-800 text-sm"
-                  >
-                    Delete
-                  </button>
+          <div className="space-y-6">
+            {(() => {
+              // Group chapters by outline
+              const chaptersByOutline = chapters.reduce((acc, chapter) => {
+                const key = chapter.outline_id || 'manual';
+                if (!acc[key]) acc[key] = [];
+                acc[key].push(chapter);
+                return acc;
+              }, {} as Record<string, typeof chapters>);
+
+              // Group chapters by act within each outline
+              const groupedChapters = Object.entries(chaptersByOutline).map(([outlineId, outlineChapters]) => {
+                const outline = outlines.find(o => o.id === outlineId);
+                const chaptersByAct = outlineChapters.reduce((acc, chapter) => {
+                  const actKey = chapter.act_number !== null ? `act_${chapter.act_number}` : 'no_act';
+                  if (!acc[actKey]) acc[actKey] = [];
+                  acc[actKey].push(chapter);
+                  return acc;
+                }, {} as Record<string, typeof chapters>);
+
+                return { outlineId, outline, chaptersByAct, outlineChapters };
+              });
+
+              return groupedChapters.map(({ outlineId, outline, chaptersByAct, outlineChapters }) => {
+                // Calculate totals for this outline
+                const totalWordCount = outlineChapters.reduce((sum, chapter) => sum + (chapter.word_count || 0), 0);
+                const totalCharCount = outlineChapters.reduce((sum, chapter) => sum + (chapter.content?.length || 0), 0);
+
+                return (
+                <div key={outlineId} className="bg-white rounded-lg shadow-md border-2 border-gray-200">
+                  {/* Outline Header */}
+                  <div className="bg-gradient-to-r from-indigo-50 to-purple-50 px-6 py-4 border-b-2 border-indigo-200">
+                    <div className="flex items-center gap-2">
+                      <span className="text-2xl">{outlineId === 'manual' ? '📝' : '📖'}</span>
+                      <h3 className="text-lg font-bold text-gray-800">
+                        {outlineId === 'manual' ? 'Manual Chapters (No Outline)' : `From Outline: "${outline?.title}"`}
+                      </h3>
+                      <span className="ml-auto text-sm text-gray-600">
+                        {outlineChapters.length} chapter{outlineChapters.length !== 1 ? 's' : ''}
+                      </span>
+                      {outlineId !== 'manual' && outline && (
+                        <button
+                          onClick={() => handleGenerateAllChapterContent(outline.id, outline.title)}
+                          className="px-3 py-1 bg-purple-600 text-white text-sm rounded hover:bg-purple-700"
+                        >
+                          Generate All Content
+                        </button>
+                      )}
+                    </div>
+                    {outline?.description && (
+                      <p className="text-sm text-gray-600 mt-1">{outline.description}</p>
+                    )}
+                    {/* Totals Row */}
+                    <div className="flex items-center gap-4 mt-3 pt-3 border-t border-indigo-200">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-indigo-700">Total Words:</span>
+                        <span className="text-sm text-gray-700">{totalWordCount.toLocaleString()}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-indigo-700">Total Characters:</span>
+                        <span className="text-sm text-gray-700">{totalCharCount.toLocaleString()}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Chapters grouped by Act */}
+                  <div className="p-4">
+                    {outlineId === 'manual' ? (
+                      // Manual chapters - no act grouping
+                      <div className="space-y-3">
+                        {outlineChapters
+                          .sort((a, b) => a.order - b.order)
+                          .map((chapter) => (
+                            <div
+                              key={chapter.id}
+                              className="bg-gray-50 p-4 rounded-lg border border-gray-200 hover:border-indigo-300 transition-colors"
+                            >
+                              <div className="flex justify-between items-start">
+                                <Link
+                                  to={`/projects/${id}/chapters/${chapter.id}`}
+                                  className="flex-1"
+                                >
+                                  <h4 className="font-semibold text-gray-900 hover:text-indigo-600">
+                                    {chapter.title}
+                                  </h4>
+                                  {chapter.summary && (
+                                    <p className="text-sm text-gray-600 mt-1">{chapter.summary}</p>
+                                  )}
+                                  <div className="flex items-center gap-3 mt-2">
+                                    <span className="text-xs text-gray-500">{chapter.word_count} words</span>
+                                  </div>
+                                </Link>
+                                <button
+                                  onClick={() => {
+                                    if (window.confirm(`Are you sure you want to delete "${chapter.title}"?`)) {
+                                      deleteChapter(chapter.id);
+                                    }
+                                  }}
+                                  className="ml-4 text-red-600 hover:text-red-800 text-sm font-medium"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    ) : (
+                      // Outline chapters - grouped by act
+                      <div className="space-y-4">
+                        {Object.entries(chaptersByAct)
+                          .sort(([actKeyA], [actKeyB]) => {
+                            if (actKeyA === 'no_act') return 1;
+                            if (actKeyB === 'no_act') return -1;
+                            const actNumA = parseInt(actKeyA.replace('act_', ''));
+                            const actNumB = parseInt(actKeyB.replace('act_', ''));
+                            return actNumA - actNumB;
+                          })
+                          .map(([actKey, actChapters]) => {
+                            const actNumber = actKey === 'no_act' ? null : parseInt(actKey.replace('act_', ''));
+                            const actInfo = outline?.structure?.find((s, idx) =>
+                              actNumber !== null && (s.type === 'act' && idx + 1 === actNumber)
+                            );
+
+                            return (
+                              <div key={actKey} className="border-l-4 border-indigo-400 pl-4">
+                                <h4 className="font-semibold text-indigo-700 mb-2">
+                                  {actKey === 'no_act' ? 'Unassigned Chapters' : actInfo?.title || `Act ${actNumber}`}
+                                </h4>
+                                {actInfo?.description && (
+                                  <p className="text-sm text-gray-600 mb-3">{actInfo.description}</p>
+                                )}
+                                <div className="space-y-2">
+                                  {actChapters
+                                    .sort((a, b) => (a.outline_chapter_number || 0) - (b.outline_chapter_number || 0))
+                                    .map((chapter) => (
+                                      <div
+                                        key={chapter.id}
+                                        className="bg-gray-50 p-3 rounded-lg border border-gray-200 hover:border-indigo-300 transition-colors"
+                                      >
+                                        <div className="flex justify-between items-start">
+                                          <Link
+                                            to={`/projects/${id}/chapters/${chapter.id}`}
+                                            className="flex-1"
+                                          >
+                                            <div className="flex items-baseline gap-2">
+                                              {chapter.outline_chapter_number !== null && (
+                                                <span className="text-xs font-semibold text-indigo-600">
+                                                  Ch. {chapter.outline_chapter_number}
+                                                </span>
+                                              )}
+                                              <h5 className="font-medium text-gray-900 hover:text-indigo-600">
+                                                {chapter.title}
+                                              </h5>
+                                            </div>
+                                            {chapter.summary && (
+                                              <p className="text-sm text-gray-600 mt-1">{chapter.summary}</p>
+                                            )}
+                                            <div className="flex items-center gap-3 mt-2">
+                                              <span className="text-xs text-gray-500">{chapter.word_count} words</span>
+                                            </div>
+                                          </Link>
+                                          <button
+                                            onClick={() => {
+                                              if (window.confirm(`Are you sure you want to delete "${chapter.title}"?`)) {
+                                                deleteChapter(chapter.id);
+                                              }
+                                            }}
+                                            className="ml-4 text-red-600 hover:text-red-800 text-sm font-medium"
+                                          >
+                                            Delete
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ))}
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+                );
+              });
+            })()}
+
             {chapters.length === 0 && (
               <div className="bg-indigo-50 border-2 border-indigo-200 rounded-lg p-6 text-center">
                 <div className="text-indigo-600 text-4xl mb-3">✍️</div>
@@ -1475,6 +1730,220 @@ export default function ProjectDetailPage() {
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Chapter Creation Modal */}
+      {showChapterModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-6">
+              <div className="flex justify-between items-center mb-6">
+                <h2 className="text-2xl font-bold">Create Chapter</h2>
+                <button
+                  onClick={() => setShowChapterModal(false)}
+                  className="text-gray-500 hover:text-gray-700 text-2xl"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {/* Title */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Chapter Title *
+                  </label>
+                  <input
+                    type="text"
+                    value={chapterForm.title}
+                    onChange={(e) => setChapterForm({ ...chapterForm, title: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                    placeholder="Enter chapter title"
+                  />
+                </div>
+
+                {/* Summary (optional) */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Summary (Optional)
+                  </label>
+                  <textarea
+                    value={chapterForm.summary}
+                    onChange={(e) => setChapterForm({ ...chapterForm, summary: e.target.value })}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                    rows={3}
+                    placeholder="Brief summary of this chapter"
+                  />
+                </div>
+
+                {/* Insert Position */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Insert Position
+                  </label>
+                  <select
+                    value={chapterForm.insertPosition}
+                    onChange={(e) => setChapterForm({
+                      ...chapterForm,
+                      insertPosition: e.target.value as 'beginning' | 'end' | 'after',
+                      insertAfterChapterId: e.target.value === 'after' ? chapterForm.insertAfterChapterId : null
+                    })}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                  >
+                    <option value="end">At the end</option>
+                    <option value="beginning">At the beginning</option>
+                    {chapters.length > 0 && <option value="after">After a specific chapter</option>}
+                  </select>
+                </div>
+
+                {/* After Chapter Selection (only if 'after' is selected) */}
+                {chapterForm.insertPosition === 'after' && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      After Chapter
+                    </label>
+                    <select
+                      value={chapterForm.insertAfterChapterId || ''}
+                      onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setChapterForm({
+                        ...chapterForm,
+                        insertAfterChapterId: e.target.value || null
+                      })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                    >
+                      <option value="">Select a chapter</option>
+                      {chapters
+                        .filter((chapter: any) => {
+                          // If an outline is selected, only show chapters from that outline
+                          // If no outline (manual chapter), show all chapters
+                          if (chapterForm.outline_id) {
+                            return chapter.outline_id === chapterForm.outline_id;
+                          }
+                          return true;
+                        })
+                        .map((chapter: any) => (
+                          <option key={chapter.id} value={chapter.id}>
+                            {chapter.title}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Outline Selection */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Link to Outline (Optional)
+                  </label>
+                  <select
+                    value={chapterForm.outline_id || ''}
+                    onChange={(e) => {
+                      const outlineId = e.target.value || null;
+                      setChapterForm({
+                        ...chapterForm,
+                        outline_id: outlineId,
+                        act_number: null,
+                        outline_chapter_number: null,
+                      });
+                    }}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                  >
+                    <option value="">None (Manual Chapter)</option>
+                    {outlines.map((outline) => (
+                      <option key={outline.id} value={outline.id}>
+                        {outline.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Act and Chapter Number Selection (only if outline selected) */}
+                {chapterForm.outline_id && (() => {
+                  const selectedOutline = outlines.find(o => o.id === chapterForm.outline_id);
+                  if (!selectedOutline) return null;
+
+                  const acts = selectedOutline.structure.filter((s: any) => s.type === 'act');
+
+                  return (
+                    <>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Act *
+                        </label>
+                        <select
+                          value={chapterForm.act_number || ''}
+                          onChange={(e) => {
+                            const actNum = e.target.value ? parseInt(e.target.value) : null;
+                            setChapterForm({
+                              ...chapterForm,
+                              act_number: actNum,
+                              outline_chapter_number: null,
+                            });
+                          }}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                        >
+                          <option value="">Select an act</option>
+                          {acts.map((act: any, idx: number) => (
+                            <option key={idx} value={idx + 1}>
+                              {act.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {chapterForm.act_number !== null && (() => {
+                        const selectedAct = acts[chapterForm.act_number - 1];
+                        if (!selectedAct || !selectedAct.chapters) return null;
+
+                        return (
+                          <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">
+                              Chapter in Act *
+                            </label>
+                            <select
+                              value={chapterForm.outline_chapter_number || ''}
+                              onChange={(e) => {
+                                const chNum = e.target.value ? parseInt(e.target.value) : null;
+                                setChapterForm({
+                                  ...chapterForm,
+                                  outline_chapter_number: chNum,
+                                });
+                              }}
+                              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-indigo-500 focus:border-indigo-500"
+                            >
+                              <option value="">Select a chapter</option>
+                              {selectedAct.chapters.map((ch: any) => (
+                                <option key={ch.number} value={ch.number}>
+                                  Chapter {ch.number}: {ch.title}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })()}
+                    </>
+                  );
+                })()}
+
+                {/* Submit Button */}
+                <div className="flex justify-end gap-3 pt-4">
+                  <button
+                    onClick={() => setShowChapterModal(false)}
+                    className="px-4 py-2 text-gray-700 bg-gray-100 rounded-md hover:bg-gray-200"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleChapterSubmit}
+                    disabled={!chapterForm.title}
+                    className="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    Create Chapter
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -2251,6 +2720,24 @@ export default function ProjectDetailPage() {
                       rows={6}
                       placeholder="Example: Create a 3-act structure for a fantasy adventure. Include 20 chapters total with the existing characters going on quests to save the kingdom. Incorporate the world locations and factions we've established..."
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Number of Chapters
+                    </label>
+                    <input
+                      type="number"
+                      value={aiOutlineNumChapters}
+                      onChange={(e) => setAiOutlineNumChapters(parseInt(e.target.value) || 10)}
+                      min="1"
+                      max="100"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      placeholder="10"
+                    />
+                    <p className="text-sm text-gray-500 mt-1">
+                      The AI will generate approximately this many chapters divided across acts (default: 10)
+                    </p>
                   </div>
 
                   <div className="bg-blue-50 p-4 rounded-lg">

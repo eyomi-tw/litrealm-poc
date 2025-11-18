@@ -53,6 +53,34 @@ const CharacterStateCard: React.FC<CharacterStateCardProps> = ({
     return newItems;
   };
 
+  const getLostItems = (): string[] => {
+    if (!showComparison || !comparisonState) return [];
+    const currentItems = new Map(
+      characterState.inventory.map((i) => [i.item, i.quantity])
+    );
+    const lostItems: string[] = [];
+
+    comparisonState.inventory.forEach((item) => {
+      const currentQuantity = currentItems.get(item.item) || 0;
+      if (currentQuantity < item.quantity) {
+        const diff = item.quantity - currentQuantity;
+        lostItems.push(diff > 1 ? `${item.item} (x${diff})` : item.item);
+      }
+    });
+
+    return lostItems;
+  };
+
+  const getLostSkills = (): string[] => {
+    if (!showComparison || !comparisonState) return [];
+    const currentSkillNames = new Set(
+      characterState.skills.map((s) => s.name)
+    );
+    return comparisonState.skills
+      .filter((s) => !currentSkillNames.has(s.name))
+      .map((s) => s.name);
+  };
+
   const renderStatChange = (value: number) => {
     if (value === 0) return null;
     const color = value > 0 ? 'text-green-600' : 'text-red-600';
@@ -63,6 +91,8 @@ const CharacterStateCard: React.FC<CharacterStateCardProps> = ({
   const levelChange = getLevelChange();
   const newSkills = getNewSkills();
   const newItems = getNewItems();
+  const lostSkills = getLostSkills();
+  const lostItems = getLostItems();
   const statNames = ['strength', 'intelligence', 'agility', 'vitality'];
 
   return (
@@ -74,8 +104,8 @@ const CharacterStateCard: React.FC<CharacterStateCardProps> = ({
           <p className="text-sm text-gray-600">
             Level {characterState.level} {characterState.class_name}
             {showComparison && levelChange !== 0 && (
-              <span className="ml-2 text-sm font-semibold text-green-600">
-                +{levelChange} Level{levelChange > 1 ? 's' : ''}
+              <span className={`ml-2 text-sm font-semibold ${levelChange > 0 ? 'text-green-600' : 'text-red-600'}`}>
+                {levelChange > 0 ? '+' : ''}{levelChange} Level{Math.abs(levelChange) > 1 ? 's' : ''}
               </span>
             )}
           </p>
@@ -122,6 +152,15 @@ const CharacterStateCard: React.FC<CharacterStateCardProps> = ({
               </div>
             );
           })}
+          {showComparison && lostSkills.length > 0 && lostSkills.map((skillName, idx) => (
+            <div
+              key={`lost-${idx}`}
+              className="text-sm px-2 py-1 rounded bg-red-50 text-red-800 line-through"
+            >
+              {skillName}
+              <span className="ml-2 text-xs">LOST</span>
+            </div>
+          ))}
         </div>
       </div>
 
@@ -146,6 +185,15 @@ const CharacterStateCard: React.FC<CharacterStateCardProps> = ({
               </div>
             );
           })}
+          {showComparison && lostItems.length > 0 && lostItems.slice(0, 5 - Math.min(5, characterState.inventory.length)).map((itemDesc, idx) => (
+            <div
+              key={`lost-${idx}`}
+              className="text-sm px-2 py-1 rounded bg-red-50 text-red-800 line-through"
+            >
+              {itemDesc}
+              <span className="ml-2 text-xs">LOST</span>
+            </div>
+          ))}
           {characterState.inventory.length > 5 && (
             <div className="text-xs text-gray-500 px-2 py-1">
               +{characterState.inventory.length - 5} more items...
@@ -155,10 +203,11 @@ const CharacterStateCard: React.FC<CharacterStateCardProps> = ({
       </div>
 
       {/* Progression Summary */}
-      {showComparison && (levelChange > 0 || newSkills.length > 0 || newItems.length > 0) && (
+      {showComparison && (levelChange !== 0 || newSkills.length > 0 || newItems.length > 0 || lostSkills.length > 0 || lostItems.length > 0) && (
         <div className="mt-4 pt-4 border-t border-gray-200">
-          <h4 className="text-sm font-semibold text-green-700 mb-2">Chapter Progression</h4>
+          <h4 className="text-sm font-semibold text-gray-700 mb-2">Chapter Progression</h4>
           <div className="space-y-1 text-sm text-gray-700">
+            {/* Gains */}
             {levelChange > 0 && (
               <div className="flex items-center">
                 <span className="text-green-600 font-semibold">+{levelChange}</span>
@@ -175,6 +224,26 @@ const CharacterStateCard: React.FC<CharacterStateCardProps> = ({
               <div className="flex items-center">
                 <span className="text-green-600 font-semibold">+{newItems.length}</span>
                 <span className="ml-1">New Item{newItems.length > 1 ? 's' : ''}</span>
+              </div>
+            )}
+
+            {/* Losses */}
+            {levelChange < 0 && (
+              <div className="flex items-center">
+                <span className="text-red-600 font-semibold">{levelChange}</span>
+                <span className="ml-1">Level{Math.abs(levelChange) > 1 ? 's' : ''}</span>
+              </div>
+            )}
+            {lostSkills.length > 0 && (
+              <div className="flex items-center">
+                <span className="text-red-600 font-semibold">-{lostSkills.length}</span>
+                <span className="ml-1">Skill{lostSkills.length > 1 ? 's' : ''} Lost</span>
+              </div>
+            )}
+            {lostItems.length > 0 && (
+              <div className="flex items-center">
+                <span className="text-red-600 font-semibold">-{lostItems.length}</span>
+                <span className="ml-1">Item{lostItems.length > 1 ? 's' : ''} Lost</span>
               </div>
             )}
           </div>
