@@ -467,9 +467,27 @@ export default function ProjectDetailPage() {
 
       // Try to parse JSON from AI response
       try {
-        const jsonMatch = result.response.match(/\{[\s\S]*\}/);
+        console.log('[Quest AI] Raw AI response:', result.response);
+
+        // Remove markdown code blocks if present
+        let cleanedResponse = result.response;
+        if (cleanedResponse.includes('```')) {
+          const codeBlockMatch = cleanedResponse.match(/```(?:json)?\s*([\s\S]*?)```/);
+          if (codeBlockMatch) {
+            cleanedResponse = codeBlockMatch[1];
+          }
+        }
+
+        // Extract JSON object
+        const jsonMatch = cleanedResponse.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
-          const questData = JSON.parse(jsonMatch[0]);
+          // Remove trailing commas before closing brackets
+          let jsonStr = jsonMatch[0].replace(/,(\s*[}\]])/g, '$1');
+          console.log('[Quest AI] Extracted JSON:', jsonStr);
+
+          const questData = JSON.parse(jsonStr);
+          console.log('[Quest AI] Parsed quest data:', questData);
+
           await createQuest({
             project_id: id,
             title: questData.title || 'Generated Quest',
@@ -482,10 +500,13 @@ export default function ProjectDetailPage() {
           setShowQuestModal(false);
           fetchQuests(id);
         } else {
+          console.error('[Quest AI] No JSON found in response');
           alert('AI response was not in the expected format. Please try again or use manual mode.');
         }
       } catch (parseError) {
-        alert('Failed to parse AI response. Please try again or use manual mode.');
+        console.error('[Quest AI] Parse error:', parseError);
+        console.error('[Quest AI] Failed response:', result.response);
+        alert(`Failed to parse AI response: ${parseError instanceof Error ? parseError.message : 'Unknown error'}. Please try again or use manual mode.`);
       }
     } catch (error) {
       console.error('AI quest generation error:', error);
