@@ -185,9 +185,19 @@ CHARACTERS:
             context += f"\n  Factions: {len(ws.factions)} factions"
 
     # Generate outline with AI
-    client = Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+    if not settings.ANTHROPIC_API_KEY:
+        raise HTTPException(
+            status_code=500,
+            detail="Anthropic API key not configured. Please set ANTHROPIC_API_KEY environment variable."
+        )
 
-    ai_prompt = f"""{context}
+    import logging
+    logger = logging.getLogger(__name__)
+
+    try:
+        client = Anthropic(api_key=settings.ANTHROPIC_API_KEY)
+
+        ai_prompt = f"""{context}
 
 User Request: {prompt}
 
@@ -224,14 +234,23 @@ Based on the characters, quests, and world states above, generate a detailed boo
 
 Ensure the outline incorporates the existing characters, weaves in the quests as story elements, and uses the world states for setting and context. Make it cohesive and well-structured."""
 
-    response = client.messages.create(
-        model="claude-3-haiku-20240307",
-        max_tokens=4000,
-        messages=[{"role": "user", "content": ai_prompt}]
-    )
+        logger.info(f"Calling Anthropic API with prompt length: {len(ai_prompt)}")
+        response = client.messages.create(
+            model="claude-3-haiku-20240307",
+            max_tokens=4000,
+            messages=[{"role": "user", "content": ai_prompt}]
+        )
+        logger.info(f"Received response from Anthropic API")
+    except Exception as e:
+        logger.error(f"Error calling Anthropic API: {type(e).__name__}: {str(e)}", exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to generate outline with AI: {str(e)}"
+        )
 
     # Parse AI response
     ai_text = response.content[0].text
+    logger.info(f"AI response length: {len(ai_text)}")
 
     # Extract JSON from response
     try:
@@ -241,9 +260,12 @@ Ensure the outline incorporates the existing characters, weaves in the quests as
         if json_start >= 0 and json_end > json_start:
             json_str = ai_text[json_start:json_end]
             outline_data = json.loads(json_str)
+            logger.info(f"Successfully parsed outline JSON")
         else:
+            logger.error(f"No JSON found in AI response: {ai_text[:500]}")
             raise ValueError("No JSON found in response")
     except (json.JSONDecodeError, ValueError) as e:
+        logger.error(f"Failed to parse AI response: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=500,
             detail=f"Failed to parse AI response: {str(e)}"
@@ -263,3 +285,79 @@ Ensure the outline incorporates the existing characters, weaves in the quests as
     await db.commit()
     await db.refresh(new_outline)
     return new_outline
+
+
+
+@router.post("/{outline_id}/generate-chapters", response_model=dict)
+async def generate_chapters_from_outline(
+    outline_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate chapter records from an outline structure."""
+    from app.models.chapter import Chapter
+
+    # Get the outline
+    result = await db.execute(select(Outline).where(Outline.id == outline_id))
+    outline = result.scalar_one_or_none()
+
+    if not outline:
+        raise HTTPException(status_code=404, detail="Outline not found")
+
+    # Verify user owns the project
+    project_result = await db.execute(select(Project).where(Project.id == outline.project_id))
+    project = project_result.scalar_one_or_none()
+
+    if not project or project.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    # Get the highest existing chapter order
+    max_order_result = await db.execute(
+        select(Chapter.order).where(Chapter.project_id == outline.project_id).order_by(Chapter.order.desc()).limit(1)
+    )
+    max_order = max_order_result.scalar()
+    current_order = (max_order or -1) + 1
+
+    created_chapters = []
+
+    # Iterate through outline structure
+    for act_idx, act in enumerate(outline.structure, start=1):
+        if not isinstance(act, dict):
+            continue
+
+        chapters = act.get("chapters", [])
+        for chapter_data in chapters:
+            if not isinstance(chapter_data, dict):
+                continue
+
+            # Create chapter record
+            chapter_number = chapter_data.get("number", "?")
+            default_title = f"Chapter {chapter_number}"
+            new_chapter = Chapter(
+                project_id=outline.project_id,
+                outline_id=outline.id,
+                act_number=act_idx,
+                outline_chapter_number=chapter_data.get("number", 0),
+                title=chapter_data.get("title", default_title),
+                summary=chapter_data.get("summary", ""),
+                content="",  # Empty content, user will fill in
+                order=current_order,
+                word_count=0
+            )
+
+            db.add(new_chapter)
+            created_chapters.append(new_chapter)
+            current_order += 1
+
+    await db.commit()
+
+    # Refresh all created chapters
+    for chapter in created_chapters:
+        await db.refresh(chapter)
+
+    return {
+        "message": f"Successfully created {len(created_chapters)} chapters from outline",
+        "chapters_created": len(created_chapters),
+        "chapter_ids": [ch.id for ch in created_chapters]
+    }
+
