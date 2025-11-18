@@ -130,22 +130,31 @@ Resolved "Failed to parse AI response" errors with comprehensive JSON parsing ut
 - `cd0af92` - "Add robust JSON parsing with comprehensive error handling"
 - `e29ac79` - "Use robust JSON parser in narrative quality agents"
 
-**7. Fixed Chapter Count Validation**
-Critical fix to ensure outline generation produces exactly the requested number of chapters:
+**7. Fixed Chapter Count Validation (Minimum Requirement)**
+Critical fix to ensure outline generation produces at least the requested number of chapters:
 
 - **Issue**: User requested 15 chapters but got 8, which passed validation due to 15-20% tolerance
 - **Fix** ([outline_verification.py](server/app/agents/outline_verification.py)):
-  - **PacingAnalyzerAgent**: Removed 20% tolerance, now requires exact chapter count match
-    - Score set to 0.0 (automatic failure) if count doesn't match requested
-  - **LengthValidatorAgent**: Removed 15% tolerance, requires exact match
-    - Changed pass threshold from 0.8 to 1.0 (perfect match only)
-    - Score set to 0.0 if count doesn't match
-  - Improved error messages to show expected vs actual counts
-  - Better suggestions specifying exact target chapter count
+  - **LengthValidatorAgent**: Treats requested count as minimum requirement
+    - Score 0.0 (automatic failure) if chapters < requested
+    - Perfect score (1.0) if chapters == requested
+    - Minor penalty (-0.1) if 1-2 chapters over (still passes at 0.9)
+    - Larger penalty (-0.3) if 3+ chapters over (still passes at 0.7)
+    - Pass threshold: 0.9
+  - **PacingAnalyzerAgent**: Also treats requested as minimum
+    - Score 0.0 (automatic failure) if chapters < requested
+    - Minor penalty (-0.2) if 4+ chapters over requested
+  - Improved error messages showing shortage/excess
+  - Suggestions updated to "at least N chapters"
 
-**Impact**: Outline refinement will now reject and regenerate outlines until they have exactly the requested number of chapters, ensuring user requirements are met precisely.
+**Impact**:
+- Requesting 15 chapters will **reject** outlines with <15 (e.g., 8 fails)
+- Will **accept** outlines with 15-17 chapters (ideal to good)
+- Will **accept but note** outlines with 18+ chapters (excess but passable)
 
-**Git Commit**: `b6a28b7` - "Fix chapter count validation to require exact match"
+**Git Commits**:
+- `b6a28b7` - "Fix chapter count validation to require exact match"
+- `d6fadba` - "Change chapter count validation to treat requested as minimum"
 
 **8. Quest Creation Debugging**
 Added comprehensive debugging for AI quest generation:
