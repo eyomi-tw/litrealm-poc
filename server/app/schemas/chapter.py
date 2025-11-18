@@ -12,6 +12,9 @@ class ChapterBase(BaseModel):
     order: int = Field(..., ge=0, description="Chapter order in the project")
     summary: Optional[str] = None
     word_count: Optional[int] = Field(None, ge=0)
+    outline_id: Optional[str] = None
+    act_number: Optional[int] = None
+    outline_chapter_number: Optional[int] = None
 
 
 class ChapterCreate(ChapterBase):

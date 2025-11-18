@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { chaptersApi } from '../services/api';
-import type { Chapter } from '../types';
+import type { Chapter, ChapterSnapshot } from '../types';
+import CharacterStateCard from '../components/snapshots/CharacterStateCard';
 
 export default function ChapterEditorPage() {
   const { projectId, chapterId } = useParams<{ projectId: string; chapterId: string }>();
@@ -10,6 +11,10 @@ export default function ChapterEditorPage() {
   const [content, setContent] = useState('');
   const [title, setTitle] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [isCompleting, setIsCompleting] = useState(false);
+  const [snapshots, setSnapshots] = useState<ChapterSnapshot[]>([]);
+  const [showSnapshots, setShowSnapshots] = useState(false);
 
   useEffect(() => {
     if (chapterId) {
@@ -17,6 +22,16 @@ export default function ChapterEditorPage() {
         setChapter(data);
         setContent(data.content);
         setTitle(data.title);
+      });
+      // Load snapshots
+      chaptersApi.getSnapshots(chapterId).then((data) => {
+        setSnapshots(data);
+        if (data.length > 0) {
+          setShowSnapshots(true);
+        }
+      }).catch(() => {
+        // Snapshots might not exist yet, that's ok
+        setSnapshots([]);
       });
     }
   }, [chapterId]);
@@ -41,6 +56,63 @@ export default function ChapterEditorPage() {
     navigate(`/projects/${projectId}`);
   };
 
+  const handleGenerateContent = async () => {
+    if (!chapterId || !projectId) return;
+
+    const confirmGenerate = window.confirm(
+      content.trim()
+        ? 'This will replace the current content. Continue?'
+        : 'Generate chapter content based on the summary?'
+    );
+
+    if (!confirmGenerate) return;
+
+    setIsGenerating(true);
+    try {
+      const generatedChapter = await chaptersApi.generateContent(chapterId, projectId);
+      setContent(generatedChapter.content);
+
+      // Reload snapshots after generation
+      const newSnapshots = await chaptersApi.getSnapshots(chapterId);
+      setSnapshots(newSnapshots);
+      if (newSnapshots.length > 0) {
+        setShowSnapshots(true);
+      }
+
+      alert('Chapter content generated successfully! Review and edit as needed.');
+    } catch (error) {
+      console.error('AI generation error:', error);
+      alert('Failed to generate chapter content. Please try again.');
+    }
+    setIsGenerating(false);
+  };
+
+  const handleCompleteChapter = async () => {
+    if (!chapterId) return;
+
+    const confirmComplete = window.confirm(
+      'Mark this chapter as complete? This will capture the final character states and enable progression tracking.'
+    );
+
+    if (!confirmComplete) return;
+
+    setIsCompleting(true);
+    try {
+      const result = await chaptersApi.completeChapter(chapterId);
+      alert(`Chapter marked as complete! Captured ${result.characters_captured} character states.`);
+
+      // Reload snapshots to show END snapshot
+      const newSnapshots = await chaptersApi.getSnapshots(chapterId);
+      setSnapshots(newSnapshots);
+      setShowSnapshots(true);
+    } catch (error: any) {
+      console.error('Complete chapter error:', error);
+      const errorMessage = error.response?.data?.detail || 'Failed to complete chapter';
+      alert(errorMessage);
+    }
+    setIsCompleting(false);
+  };
+
   if (!chapter) {
     return <div>Loading...</div>;
   }
@@ -54,13 +126,41 @@ export default function ChapterEditorPage() {
         >
           ← Back to Project
         </button>
-        <button
-          onClick={handleSave}
-          disabled={isSaving}
-          className="bg-indigo-600 text-white px-6 py-2 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
-        >
-          {isSaving ? 'Saving...' : 'Save'}
-        </button>
+        <div className="flex gap-3">
+          {chapter.summary && (
+            <button
+              onClick={handleGenerateContent}
+              disabled={isGenerating || isSaving || isCompleting}
+              className="bg-green-600 text-white px-6 py-2 rounded-lg hover:bg-green-700 disabled:opacity-50 flex items-center gap-2"
+            >
+              {isGenerating ? (
+                <>
+                  <svg className="animate-spin h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                  </svg>
+                  Generating...
+                </>
+              ) : (
+                <>✨ Generate with AI</>
+              )}
+            </button>
+          )}
+          <button
+            onClick={handleCompleteChapter}
+            disabled={isSaving || isGenerating || isCompleting}
+            className="bg-purple-600 text-white px-6 py-2 rounded-lg hover:bg-purple-700 disabled:opacity-50"
+          >
+            {isCompleting ? 'Completing...' : '✓ Mark as Complete'}
+          </button>
+          <button
+            onClick={handleSave}
+            disabled={isSaving || isGenerating || isCompleting}
+            className="bg-indigo-600 text-white px-6 py-2 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {isSaving ? 'Saving...' : 'Save'}
+          </button>
+        </div>
       </div>
 
       <div className="bg-white rounded-lg shadow-lg p-8">
@@ -71,6 +171,12 @@ export default function ChapterEditorPage() {
           className="w-full text-3xl font-bold mb-6 border-none focus:ring-0 focus:outline-none"
           placeholder="Chapter Title"
         />
+        {chapter.summary && (
+          <div className="mb-6 p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
+            <h4 className="font-semibold text-sm text-blue-900 mb-1">Summary</h4>
+            <p className="text-sm text-blue-800">{chapter.summary}</p>
+          </div>
+        )}
         <textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
@@ -81,6 +187,77 @@ export default function ChapterEditorPage() {
           Word count: {content.split(/\s+/).filter(Boolean).length}
         </div>
       </div>
+
+      {/* Character Progression Snapshots */}
+      {showSnapshots && snapshots.length > 0 && (
+        <div className="mt-8">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-2xl font-bold text-gray-900">Character Progression</h2>
+            <button
+              onClick={() => setShowSnapshots(!showSnapshots)}
+              className="text-sm text-indigo-600 hover:text-indigo-800"
+            >
+              {showSnapshots ? 'Hide' : 'Show'} Progression
+            </button>
+          </div>
+
+          <div className="bg-white rounded-lg shadow-lg p-6">
+            {(() => {
+              const startSnapshot = snapshots.find(s => s.snapshot_type === 'start');
+              const endSnapshot = snapshots.find(s => s.snapshot_type === 'end');
+
+              if (!startSnapshot) {
+                return (
+                  <div className="text-gray-500 text-center py-8">
+                    No character progression data available yet.
+                    <br />
+                    Generate chapter content to create snapshots.
+                  </div>
+                );
+              }
+
+              const hasEndSnapshot = !!endSnapshot;
+
+              return (
+                <div>
+                  <div className="mb-4 p-3 bg-blue-50 border-l-4 border-blue-500 rounded">
+                    <p className="text-sm text-blue-800">
+                      {hasEndSnapshot
+                        ? 'Showing character states at chapter START vs END. Green highlights indicate progression.'
+                        : 'Showing character states at chapter START. Complete the chapter to see progression.'}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {startSnapshot.character_states.map((charState, idx) => {
+                      const endCharState = hasEndSnapshot
+                        ? endSnapshot.character_states.find(
+                            cs => cs.character_id === charState.character_id
+                          )
+                        : undefined;
+
+                      return (
+                        <CharacterStateCard
+                          key={charState.character_id || idx}
+                          characterState={endCharState || charState}
+                          comparisonState={charState}
+                          showComparison={hasEndSnapshot}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  {startSnapshot.character_states.length === 0 && (
+                    <div className="text-gray-500 text-center py-8">
+                      No characters found in this chapter snapshot.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

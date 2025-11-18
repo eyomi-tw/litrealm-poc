@@ -36,6 +36,7 @@ class Project(Base):
     characters = relationship("Character", back_populates="project", cascade="all, delete-orphan")
     quests = relationship("Quest", back_populates="project", cascade="all, delete-orphan")
     world_states = relationship("WorldState", back_populates="project", cascade="all, delete-orphan")
+    outlines = relationship("Outline", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:
         return f"<Project(id={self.id}, title={self.title})>"

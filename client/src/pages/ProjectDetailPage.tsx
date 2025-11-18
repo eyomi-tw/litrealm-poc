@@ -226,8 +226,24 @@ export default function ProjectDetailPage() {
     if (!id || !aiCharacterPrompt.trim()) return;
     setAiCharacterLoading(true);
     try {
+      // Build context from existing world states
+      let worldContext = '';
+      if (worldStates.length > 0) {
+        worldContext = '\n\nExisting World States to consider:\n';
+        worldStates.forEach(ws => {
+          worldContext += `\n**${ws.name}**\n${ws.description}\n`;
+          if (ws.locations && ws.locations.length > 0) {
+            worldContext += `Locations: ${ws.locations.map((l: any) => l.name).join(', ')}\n`;
+          }
+          if (ws.factions && ws.factions.length > 0) {
+            worldContext += `Factions: ${ws.factions.map((f: any) => f.name).join(', ')}\n`;
+          }
+        });
+        worldContext += '\nPlease ensure the character fits within this established world setting, including appropriate locations, factions, and lore.';
+      }
+
       const result = await agentApi.chat(
-        `Generate a detailed LitRPG character with the following requirements: ${aiCharacterPrompt}.
+        `Generate a detailed LitRPG character with the following requirements: ${aiCharacterPrompt}.${worldContext}
         Please provide a JSON response with this structure:
         {
           "name": "Character name",
@@ -364,8 +380,36 @@ export default function ProjectDetailPage() {
     if (!id || !aiQuestPrompt.trim()) return;
     setAiQuestLoading(true);
     try {
+      // Build context from existing world states and characters
+      let contextInfo = '';
+
+      if (worldStates.length > 0) {
+        contextInfo += '\n\nExisting World States:\n';
+        worldStates.forEach(ws => {
+          contextInfo += `\n**${ws.name}**\n${ws.description}\n`;
+          if (ws.locations && ws.locations.length > 0) {
+            contextInfo += `Locations: ${ws.locations.map((l: any) => l.name).join(', ')}\n`;
+          }
+          if (ws.factions && ws.factions.length > 0) {
+            contextInfo += `Factions: ${ws.factions.map((f: any) => f.name).join(', ')}\n`;
+          }
+        });
+      }
+
+      if (characters.length > 0) {
+        contextInfo += '\n\nExisting Characters:\n';
+        characters.forEach(char => {
+          contextInfo += `- ${char.name} (Level ${char.level} ${char.class_name}): ${char.description}\n`;
+        });
+        contextInfo += '\nPlease consider these characters when designing quest objectives, rewards, and story.';
+      }
+
+      if (contextInfo) {
+        contextInfo += '\n\nEnsure the quest fits within this established world and involves or references these existing elements.';
+      }
+
       const result = await agentApi.chat(
-        `Generate a detailed quest with the following requirements: ${aiQuestPrompt}.
+        `Generate a detailed quest with the following requirements: ${aiQuestPrompt}.${contextInfo}
         Please provide a JSON response with this structure:
         {
           "title": "Quest title",
@@ -524,9 +568,11 @@ export default function ProjectDetailPage() {
       await generateOutlineWithAI(id, aiOutlinePrompt);
       setShowOutlineModal(false);
       setAiOutlinePrompt('');
-    } catch (error) {
+      await fetchOutlines(id); // Refresh the outlines list
+    } catch (error: any) {
       console.error('AI outline generation error:', error);
-      alert('Error generating outline with AI');
+      const errorMessage = error.response?.data?.detail || error.message || 'Error generating outline with AI';
+      alert(errorMessage);
     }
     setAiOutlineLoading(false);
   };

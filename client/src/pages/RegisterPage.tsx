@@ -70,8 +70,11 @@ export default function RegisterPage() {
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
               required
-              minLength={6}
+              minLength={8}
             />
+            <p className="text-sm text-gray-500 mt-1">
+              Must be at least 8 characters
+            </p>
           </div>
 
           <button

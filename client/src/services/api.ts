@@ -10,6 +10,7 @@ import type {
   Chapter,
   ChapterCreate,
   ChapterUpdate,
+  ChapterSnapshot,
   Character,
   CharacterCreate,
   CharacterUpdate,
@@ -112,6 +113,23 @@ export const chaptersApi = {
 
   delete: async (id: string): Promise<void> => {
     await api.delete(`/chapters/${id}`);
+  },
+
+  generateContent: async (chapterId: string, projectId: string): Promise<Chapter> => {
+    const response = await api.post(`/chapters/${chapterId}/generate-content`, null, {
+      params: { project_id: projectId },
+    });
+    return response.data;
+  },
+
+  getSnapshots: async (chapterId: string): Promise<ChapterSnapshot[]> => {
+    const response = await api.get(`/chapters/${chapterId}/snapshots`);
+    return response.data;
+  },
+
+  completeChapter: async (chapterId: string): Promise<{ message: string; snapshot_id: string; snapshot_type: string; characters_captured: number; quests_captured: number }> => {
+    const response = await api.post(`/chapters/${chapterId}/complete`);
+    return response.data;
   },
 };
 
@@ -228,6 +246,11 @@ export const outlinesApi = {
     const response = await api.post('/outlines/generate-ai', null, {
       params: { project_id: projectId, prompt },
     });
+    return response.data;
+  },
+
+  generateChapters: async (outlineId: string): Promise<{ message: string; chapters_created: number; chapter_ids: string[] }> => {
+    const response = await api.post(`/outlines/${outlineId}/generate-chapters`);
     return response.data;
   },
 };

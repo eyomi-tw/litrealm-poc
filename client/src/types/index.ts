@@ -82,6 +82,42 @@ export interface WorldState {
   updated_at: string;
 }
 
+export interface CharacterState {
+  character_id: string;
+  name: string;
+  level: number;
+  class_name: string;
+  stats: Record<string, number>;
+  skills: Array<Record<string, any>>;
+  inventory: Array<Record<string, any>>;
+  personality_traits?: string;
+}
+
+export interface QuestState {
+  quest_id: string;
+  title: string;
+  status: string;
+  objectives: Array<Record<string, any>>;
+}
+
+export interface WorldStateRef {
+  world_state_id: string;
+  name: string;
+  key_changes?: string;
+}
+
+export interface ChapterSnapshot {
+  id: string;
+  chapter_id: string;
+  snapshot_type: 'start' | 'end';
+  character_states: CharacterState[];
+  quest_states: QuestState[];
+  world_state_refs: WorldStateRef[];
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // Auth types
 export interface LoginRequest {
   username: string;

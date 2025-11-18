@@ -1,6 +1,10 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import socketio
+from dotenv import load_dotenv
+
+# Load environment variables with override=True to ensure .env takes precedence
+load_dotenv(override=True)
 
 from app.config import settings
 from app.api.routes import auth, projects, chapters, characters, agent, quests, world_states, outlines

@@ -60,6 +60,7 @@ interface ProjectState {
   fetchQuests: (projectId: string) => Promise<void>;
   createQuest: (data: QuestCreate) => Promise<Quest>;
   updateQuest: (id: string, data: Partial<QuestCreate>) => Promise<void>;
+  deleteQuest: (id: string) => Promise<void>;
 
   // World State actions
   fetchWorldStates: (projectId: string) => Promise<void>;
@@ -289,6 +290,20 @@ export const useProjectStore = create<ProjectState>((set) => ({
     } catch (error: any) {
       set({
         error: error.response?.data?.detail || 'Failed to update quest',
+      });
+      throw error;
+    }
+  },
+
+  deleteQuest: async (id) => {
+    try {
+      await questsApi.delete(id);
+      set((state) => ({
+        quests: state.quests.filter((q) => q.id !== id),
+      }));
+    } catch (error: any) {
+      set({
+        error: error.response?.data?.detail || 'Failed to delete quest',
       });
       throw error;
     }
