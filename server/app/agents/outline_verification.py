@@ -509,11 +509,17 @@ class PacingAnalyzerAgent:
             act_chapter_counts.append(chapter_count)
             total_chapters += chapter_count
 
-        # Check total chapter count vs requested (must be exact match)
+        # Check total chapter count vs requested (requested is minimum)
         if requested_chapters > 0:
-            if total_chapters != requested_chapters:
-                issues.append(f"Chapter count mismatch: got {total_chapters}, requested {requested_chapters} (must be exact match)")
-                score = 0.0  # Automatic failure for wrong chapter count
+            if total_chapters < requested_chapters:
+                shortage = requested_chapters - total_chapters
+                issues.append(f"Insufficient chapters: got {total_chapters}, minimum required is {requested_chapters} (short by {shortage})")
+                score = 0.0  # Automatic failure for insufficient chapters
+            elif total_chapters > requested_chapters + 3:
+                # Significantly over target may indicate pacing issues
+                excess = total_chapters - requested_chapters
+                issues.append(f"Significantly more chapters than requested: got {total_chapters}, minimum was {requested_chapters} (excess: {excess})")
+                score -= 0.2
 
         # Check act balance
         if act_chapter_counts:
@@ -539,7 +545,8 @@ class PacingAnalyzerAgent:
 
         suggestions = []
         if issues:
-            suggestions.append(f"Aim for {requested_chapters} chapters distributed across 3-5 acts")
+            if requested_chapters > 0:
+                suggestions.append(f"Aim for at least {requested_chapters} chapters distributed across 3-5 acts")
             suggestions.append("Balance chapter counts across acts for better pacing")
 
         return VerificationResult(
@@ -728,30 +735,38 @@ class LengthValidatorAgent:
         structure = outline_data.get("structure", [])
         total_chapters = sum(len(act.get("chapters", [])) for act in structure)
 
-        # Check chapter count (must be exact match)
-        diff = 0
+        # Check chapter count (requested is minimum requirement)
         if requested_chapters > 0:
-            diff = abs(total_chapters - requested_chapters)
-
-            if diff == 0:
-                # Perfect match
+            if total_chapters < requested_chapters:
+                # Below minimum - failure
+                shortage = requested_chapters - total_chapters
+                issues.append(f"Insufficient chapters: got {total_chapters}, minimum required is {requested_chapters} (short by {shortage})")
+                score = 0.0  # Automatic failure for insufficient chapters
+            elif total_chapters == requested_chapters:
+                # Perfect match - ideal
                 pass
+            elif total_chapters <= requested_chapters + 2:
+                # Slightly over (1-2 extra chapters) - acceptable but note it
+                issues.append(f"Slightly over target: got {total_chapters} chapters, requested minimum of {requested_chapters}")
+                score -= 0.1
             else:
-                issues.append(f"Chapter count does not match: got {total_chapters}, requested {requested_chapters} (must be exact)")
-                score = 0.0  # Automatic failure for wrong chapter count
+                # Significantly over - reduce score but don't fail
+                excess = total_chapters - requested_chapters
+                issues.append(f"Significantly over target: got {total_chapters} chapters, requested minimum of {requested_chapters} (excess: {excess})")
+                score -= 0.3
 
         score = max(0.0, min(1.0, score))
 
         suggestions = []
-        if diff > 0:
+        if requested_chapters > 0:
             if total_chapters < requested_chapters:
-                suggestions.append(f"Add {requested_chapters - total_chapters} more chapters to reach {requested_chapters}")
-            else:
-                suggestions.append(f"Remove or consolidate {total_chapters - requested_chapters} chapters to reach {requested_chapters}")
+                suggestions.append(f"Add {requested_chapters - total_chapters} more chapters to meet minimum of {requested_chapters}")
+            elif total_chapters > requested_chapters + 2:
+                suggestions.append(f"Consider consolidating {total_chapters - requested_chapters} chapters to stay closer to target of {requested_chapters}")
 
         return VerificationResult(
             agent_name="Length Validator",
-            passed=score >= 1.0,  # Must be perfect - exact chapter count match
+            passed=score >= 0.9,  # Pass if at or above minimum (allows slight excess)
             score=score,
             issues=issues,
             suggestions=suggestions,
