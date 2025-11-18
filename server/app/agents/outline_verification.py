@@ -509,14 +509,11 @@ class PacingAnalyzerAgent:
             act_chapter_counts.append(chapter_count)
             total_chapters += chapter_count
 
-        # Check total chapter count vs requested
+        # Check total chapter count vs requested (must be exact match)
         if requested_chapters > 0:
-            chapter_diff = abs(total_chapters - requested_chapters)
-            tolerance = max(2, requested_chapters * 0.2)  # 20% tolerance or 2 chapters
-
-            if chapter_diff > tolerance:
-                issues.append(f"Chapter count mismatch: got {total_chapters}, requested {requested_chapters}")
-                score -= 0.3
+            if total_chapters != requested_chapters:
+                issues.append(f"Chapter count mismatch: got {total_chapters}, requested {requested_chapters} (must be exact match)")
+                score = 0.0  # Automatic failure for wrong chapter count
 
         # Check act balance
         if act_chapter_counts:
@@ -731,33 +728,30 @@ class LengthValidatorAgent:
         structure = outline_data.get("structure", [])
         total_chapters = sum(len(act.get("chapters", [])) for act in structure)
 
-        # Check chapter count
+        # Check chapter count (must be exact match)
+        diff = 0
         if requested_chapters > 0:
             diff = abs(total_chapters - requested_chapters)
-            tolerance = max(2, requested_chapters * 0.15)  # 15% tolerance
 
             if diff == 0:
                 # Perfect match
                 pass
-            elif diff <= tolerance:
-                issues.append(f"Chapter count close to target: {total_chapters} vs {requested_chapters}")
-                score -= 0.1
             else:
-                issues.append(f"Chapter count significantly off: {total_chapters} vs {requested_chapters} requested")
-                score -= 0.4
+                issues.append(f"Chapter count does not match: got {total_chapters}, requested {requested_chapters} (must be exact)")
+                score = 0.0  # Automatic failure for wrong chapter count
 
         score = max(0.0, min(1.0, score))
 
         suggestions = []
-        if diff > tolerance:
+        if diff > 0:
             if total_chapters < requested_chapters:
-                suggestions.append(f"Add {requested_chapters - total_chapters} more chapters")
+                suggestions.append(f"Add {requested_chapters - total_chapters} more chapters to reach {requested_chapters}")
             else:
-                suggestions.append(f"Remove or consolidate {total_chapters - requested_chapters} chapters")
+                suggestions.append(f"Remove or consolidate {total_chapters - requested_chapters} chapters to reach {requested_chapters}")
 
         return VerificationResult(
             agent_name="Length Validator",
-            passed=score >= 0.8,
+            passed=score >= 1.0,  # Must be perfect - exact chapter count match
             score=score,
             issues=issues,
             suggestions=suggestions,
