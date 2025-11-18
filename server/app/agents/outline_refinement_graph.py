@@ -1,7 +1,6 @@
 """LangGraph-based outline refinement orchestrator with iterative improvement."""
 
 from typing import Dict, List, Any, Optional, TypedDict, Annotated
-from anthropic import Anthropic
 from langgraph.graph import StateGraph, END
 from langgraph.prebuilt import ToolNode
 import operator
@@ -10,6 +9,12 @@ import json
 from app.agents.outline_verification import (
     OutlineVerificationOrchestrator,
     VerificationResult
+)
+from app.agents.llm_config import (
+    LLMClient,
+    AgentModelConfig,
+    DEFAULT_AGENT_CONFIG,
+    create_llm_client
 )
 from app.config import settings
 
@@ -46,7 +51,8 @@ class OutlineRefinementGraph:
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
+        llm_client: Optional[LLMClient] = None,
+        model_config: Optional[AgentModelConfig] = None,
         max_iterations: int = 3,
         target_score: float = 0.75,
         enable_ai_agents: bool = True
@@ -55,17 +61,30 @@ class OutlineRefinementGraph:
         Initialize the refinement graph.
 
         Args:
-            api_key: Anthropic API key
+            llm_client: Configured LLM client (if None, creates default with Anthropic)
+            model_config: Model configuration for different tasks (if None, uses DEFAULT_AGENT_CONFIG)
             max_iterations: Maximum refinement iterations (prevents infinite loops)
             target_score: Minimum acceptable quality score (0.0 to 1.0)
             enable_ai_agents: Whether to use AI-powered verification agents
         """
-        self.api_key = api_key or settings.ANTHROPIC_API_KEY
-        self.client = Anthropic(api_key=self.api_key)
+        # Initialize LLM client
+        if llm_client is None:
+            anthropic_key = settings.ANTHROPIC_API_KEY
+            if not anthropic_key:
+                raise ValueError("Anthropic API key not configured and no LLM client provided")
+            llm_client = create_llm_client(anthropic_key=anthropic_key)
+
+        self.llm_client = llm_client
+        self.model_config = model_config or DEFAULT_AGENT_CONFIG
         self.max_iterations = max_iterations
         self.target_score = target_score
         self.enable_ai_agents = enable_ai_agents
-        self.orchestrator = OutlineVerificationOrchestrator(api_key=self.api_key)
+
+        # Create verification orchestrator with same LLM client
+        self.orchestrator = OutlineVerificationOrchestrator(
+            llm_client=llm_client,
+            model_config=self.model_config
+        )
 
         # Build the graph
         self.graph = self._build_graph()
@@ -225,14 +244,15 @@ INSTRUCTIONS:
 Respond with ONLY the refined outline in valid JSON format (no markdown, no explanations)."""
 
         try:
-            response = self.client.messages.create(
-                model="claude-3-5-sonnet-20241022",  # Use better model for refinement
-                max_tokens=8192,
-                system="You are a book outline refinement expert. Respond ONLY with valid JSON.",
-                messages=[{"role": "user", "content": refinement_prompt}]
-            )
+            # Get refinement model configuration
+            refinement_model = self.model_config.get_model_config("refinement")
 
-            result_text = response.content[0].text
+            # Generate refined outline using configured model
+            result_text = self.llm_client.generate(
+                model_config=refinement_model,
+                prompt=refinement_prompt,
+                system_prompt="You are a book outline refinement expert. Respond ONLY with valid JSON."
+            )
 
             # Extract JSON
             json_start = result_text.find('{')
@@ -373,14 +393,15 @@ IMPORTANT INSTRUCTIONS:
 4. Ensure all JSON strings are properly escaped
 5. Incorporate the existing characters, weave in the quests, and use the world states"""
 
-        response = self.client.messages.create(
-            model="claude-3-haiku-20240307",
-            max_tokens=4096,
-            system="You are a JSON generator. You must respond ONLY with valid, parseable JSON.",
-            messages=[{"role": "user", "content": ai_prompt}]
-        )
+        # Get generation model configuration
+        generation_model = self.model_config.get_model_config("generation")
 
-        result_text = response.content[0].text
+        # Generate initial outline using configured model
+        result_text = self.llm_client.generate(
+            model_config=generation_model,
+            prompt=ai_prompt,
+            system_prompt="You are a JSON generator. You must respond ONLY with valid, parseable JSON."
+        )
 
         # Parse JSON
         json_start = result_text.find('{')
@@ -476,6 +497,8 @@ IMPORTANT INSTRUCTIONS:
 
 
 def create_refinement_graph(
+    llm_client: Optional[LLMClient] = None,
+    model_config: Optional[AgentModelConfig] = None,
     max_iterations: int = 3,
     target_score: float = 0.75,
     enable_ai_agents: bool = True
@@ -484,6 +507,8 @@ def create_refinement_graph(
     Factory function to create a configured refinement graph.
 
     Args:
+        llm_client: Optional LLM client (if None, creates default with Anthropic)
+        model_config: Optional model configuration (if None, uses DEFAULT_AGENT_CONFIG)
         max_iterations: Maximum refinement iterations (default: 3, prevents infinite loops)
         target_score: Minimum acceptable quality score 0.0-1.0 (default: 0.75)
         enable_ai_agents: Use AI-powered verification agents (default: True)
@@ -492,6 +517,8 @@ def create_refinement_graph(
         Configured OutlineRefinementGraph instance
     """
     return OutlineRefinementGraph(
+        llm_client=llm_client,
+        model_config=model_config,
         max_iterations=max_iterations,
         target_score=target_score,
         enable_ai_agents=enable_ai_agents

@@ -1,7 +1,6 @@
 """Verification agents for AI-generated book outlines."""
 
 from typing import Dict, List, Any, Optional
-from anthropic import Anthropic
 from app.config import settings
 
 
@@ -568,8 +567,16 @@ class PacingAnalyzerAgent:
 class NarrativeQualityAgent:
     """Base class for AI-powered narrative analysis."""
 
-    def __init__(self, api_key: str):
-        self.client = Anthropic(api_key=api_key)
+    def __init__(self, llm_client, model_config):
+        """
+        Initialize narrative quality agent.
+
+        Args:
+            llm_client: LLMClient instance
+            model_config: ModelConfig for verification model
+        """
+        self.llm_client = llm_client
+        self.model_config = model_config
 
     def analyze_with_ai(
         self,
@@ -598,14 +605,12 @@ Provide your analysis in the following JSON format:
 Respond with ONLY valid JSON."""
 
         try:
-            response = self.client.messages.create(
-                model="claude-3-haiku-20240307",
-                max_tokens=2048,
-                system="You are a narrative quality analyzer. Respond ONLY with valid JSON.",
-                messages=[{"role": "user", "content": full_prompt}]
+            # Generate using configured verification model
+            result_text = self.llm_client.generate(
+                model_config=self.model_config,
+                prompt=full_prompt,
+                system_prompt="You are a narrative quality analyzer. Respond ONLY with valid JSON."
             )
-
-            result_text = response.content[0].text
 
             # Extract JSON
             json_start = result_text.find('{')
@@ -998,8 +1003,31 @@ class ComparisonAgent:
 class OutlineVerificationOrchestrator:
     """Orchestrates all verification agents."""
 
-    def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or settings.ANTHROPIC_API_KEY
+    def __init__(
+        self,
+        llm_client: Optional['LLMClient'] = None,
+        model_config: Optional['AgentModelConfig'] = None
+    ):
+        """
+        Initialize the orchestrator.
+
+        Args:
+            llm_client: LLMClient instance (if None, creates default)
+            model_config: AgentModelConfig instance (if None, uses DEFAULT_AGENT_CONFIG)
+        """
+        from app.agents.llm_config import create_llm_client, DEFAULT_AGENT_CONFIG
+
+        if llm_client is None:
+            anthropic_key = settings.ANTHROPIC_API_KEY
+            if not anthropic_key:
+                raise ValueError("Anthropic API key not configured")
+            llm_client = create_llm_client(anthropic_key=anthropic_key)
+
+        self.llm_client = llm_client
+        self.model_config = model_config or DEFAULT_AGENT_CONFIG
+
+        # Get verification model configuration
+        self.verification_model = self.model_config.get_model_config("verification")
 
     def verify_outline(
         self,
@@ -1051,19 +1079,19 @@ class OutlineVerificationOrchestrator:
         results.append(PacingAnalyzerAgent.verify(outline_data, requested_chapters))
 
         # Run AI-powered narrative agents (optional)
-        if enable_ai_agents and self.api_key:
+        if enable_ai_agents and self.llm_client:
             try:
-                plot_agent = PlotCoherenceAgent(self.api_key)
+                plot_agent = PlotCoherenceAgent(self.llm_client, self.verification_model)
                 results.append(plot_agent.verify(outline_data))
 
-                char_dev_agent = CharacterDevelopmentAgent(self.api_key)
+                char_dev_agent = CharacterDevelopmentAgent(self.llm_client, self.verification_model)
                 results.append(char_dev_agent.verify(outline_data))
 
-                conflict_agent = ConflictResolutionAgent(self.api_key)
+                conflict_agent = ConflictResolutionAgent(self.llm_client, self.verification_model)
                 results.append(conflict_agent.verify(outline_data))
 
                 if "genre" in project_data or "description" in project_data:
-                    theme_agent = ThemeConsistencyAgent(self.api_key)
+                    theme_agent = ThemeConsistencyAgent(self.llm_client, self.verification_model)
                     results.append(theme_agent.verify(
                         outline_data,
                         project_data.get("genre", ""),
