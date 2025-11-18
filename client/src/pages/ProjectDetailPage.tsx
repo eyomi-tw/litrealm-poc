@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useProjectStore } from '../stores/useProjectStore';
-import { agentApi } from '../services/api';
+import { agentApi, outlinesApi } from '../services/api';
 
 export default function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const {
     currentProject,
     chapters,
@@ -19,15 +20,21 @@ export default function ProjectDetailPage() {
     fetchWorldStates,
     fetchOutlines,
     createChapter,
+    deleteChapter,
     createCharacter,
+    updateCharacter,
+    deleteCharacter,
     createQuest,
+    updateQuest,
+    deleteQuest,
     createWorldState,
     createOutline,
     generateOutlineWithAI,
     deleteOutline,
+    deleteProject,
   } = useProjectStore();
 
-  const [activeTab, setActiveTab] = useState<'chapters' | 'characters' | 'quests' | 'world' | 'outline' | 'ai'>('chapters');
+  const [activeTab, setActiveTab] = useState<'chapters' | 'characters' | 'quests' | 'world' | 'outline' | 'ai'>('world');
   const [aiMessage, setAiMessage] = useState('');
   const [aiResponse, setAiResponse] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
@@ -48,6 +55,7 @@ export default function ProjectDetailPage() {
   // Character modal state
   const [showCharacterModal, setShowCharacterModal] = useState(false);
   const [characterMode, setCharacterMode] = useState<'manual' | 'ai'>('manual');
+  const [editingCharacterId, setEditingCharacterId] = useState<string | null>(null);
   const [characterForm, setCharacterForm] = useState({
     name: '',
     description: '',
@@ -64,6 +72,7 @@ export default function ProjectDetailPage() {
   // Quest modal state
   const [showQuestModal, setShowQuestModal] = useState(false);
   const [questMode, setQuestMode] = useState<'manual' | 'ai'>('manual');
+  const [editingQuestId, setEditingQuestId] = useState<string | null>(null);
   const [questForm, setQuestForm] = useState({
     title: '',
     description: '',
@@ -80,6 +89,28 @@ export default function ProjectDetailPage() {
   const [outlineMode, setOutlineMode] = useState<'manual' | 'ai'>('manual');
   const [aiOutlinePrompt, setAiOutlinePrompt] = useState('');
   const [aiOutlineLoading, setAiOutlineLoading] = useState(false);
+  const [manualOutlineForm, setManualOutlineForm] = useState({
+    title: '',
+    description: '',
+    notes: '',
+    structure: [
+      {
+        type: 'act',
+        title: 'Act 1',
+        description: '',
+        chapters: [
+          {
+            number: 1,
+            title: '',
+            summary: '',
+            scenes: [],
+            related_quests: [],
+            character_development: '',
+          },
+        ],
+      },
+    ],
+  });
 
   useEffect(() => {
     if (id) {
@@ -120,6 +151,7 @@ export default function ProjectDetailPage() {
   };
 
   const handleCreateCharacter = () => {
+    setEditingCharacterId(null);
     setShowCharacterModal(true);
     setCharacterMode('manual');
     setCharacterForm({
@@ -134,10 +166,38 @@ export default function ProjectDetailPage() {
     });
   };
 
+  const handleEditCharacter = (character: any) => {
+    setEditingCharacterId(character.id);
+    setShowCharacterModal(true);
+    setCharacterMode('manual');
+    setCharacterForm({
+      name: character.name,
+      description: character.description || '',
+      level: character.level,
+      class_name: character.class_name || '',
+      stats: character.stats,
+      skills: character.skills.length > 0 ? character.skills : [{ name: '', level: 1, mana_cost: 0 }],
+      inventory: character.inventory.length > 0 ? character.inventory : [{ item: '', quantity: 1, rarity: '' }],
+      personality_traits: character.personality_traits || '',
+    });
+  };
+
+  const handleDeleteCharacter = async (characterId: string, characterName: string) => {
+    if (!window.confirm(`Are you sure you want to delete "${characterName}"?`)) {
+      return;
+    }
+    try {
+      await deleteCharacter(characterId);
+    } catch (error) {
+      console.error('Error deleting character:', error);
+      alert('Failed to delete character');
+    }
+  };
+
   const handleManualCharacterSubmit = async () => {
     if (!id || !characterForm.name) return;
-    await createCharacter({
-      project_id: id,
+
+    const characterData = {
       name: characterForm.name,
       description: characterForm.description,
       level: characterForm.level,
@@ -146,8 +206,19 @@ export default function ProjectDetailPage() {
       skills: characterForm.skills.filter(skill => skill.name),
       inventory: characterForm.inventory.filter(item => item.item),
       personality_traits: characterForm.personality_traits,
-    });
+    };
+
+    if (editingCharacterId) {
+      await updateCharacter(editingCharacterId, characterData);
+    } else {
+      await createCharacter({
+        project_id: id,
+        ...characterData,
+      });
+    }
+
     setShowCharacterModal(false);
+    setEditingCharacterId(null);
     fetchCharacters(id);
   };
 
@@ -217,6 +288,7 @@ export default function ProjectDetailPage() {
   };
 
   const handleCreateQuest = () => {
+    setEditingQuestId(null);
     setShowQuestModal(true);
     setQuestMode('manual');
     setQuestForm({
@@ -229,10 +301,40 @@ export default function ProjectDetailPage() {
     });
   };
 
+  const handleEditQuest = (quest: any) => {
+    setEditingQuestId(quest.id);
+    setShowQuestModal(true);
+    setQuestMode('manual');
+    setQuestForm({
+      title: quest.title,
+      description: quest.description || '',
+      objectives: quest.objectives?.length > 0 ? quest.objectives : [{ text: '', completed: false }],
+      status: quest.status || 'not_started',
+      rewards: {
+        experience: quest.rewards?.experience || 0,
+        gold: quest.rewards?.gold || 0,
+        items: quest.rewards?.items?.[0] || '',
+      },
+      prerequisites: quest.prerequisites?.length > 0 ? quest.prerequisites : [''],
+    });
+  };
+
+  const handleDeleteQuest = async (questId: string, questTitle: string) => {
+    if (!window.confirm(`Are you sure you want to delete "${questTitle}"?`)) {
+      return;
+    }
+    try {
+      await deleteQuest(questId);
+    } catch (error) {
+      console.error('Error deleting quest:', error);
+      alert('Failed to delete quest');
+    }
+  };
+
   const handleManualQuestSubmit = async () => {
     if (!id || !questForm.title) return;
-    await createQuest({
-      project_id: id,
+
+    const questData = {
       title: questForm.title,
       description: questForm.description,
       objectives: questForm.objectives.filter(obj => obj.text),
@@ -242,8 +344,19 @@ export default function ProjectDetailPage() {
         items: questForm.rewards.items ? [questForm.rewards.items] : [],
       },
       prerequisites: questForm.prerequisites.filter(p => p),
-    });
+    };
+
+    if (editingQuestId) {
+      await updateQuest(editingQuestId, questData);
+    } else {
+      await createQuest({
+        project_id: id,
+        ...questData,
+      });
+    }
+
     setShowQuestModal(false);
+    setEditingQuestId(null);
     fetchQuests(id);
   };
 
@@ -418,6 +531,139 @@ export default function ProjectDetailPage() {
     setAiOutlineLoading(false);
   };
 
+  const handleGenerateChaptersFromOutline = async (outlineId: string) => {
+    if (!id) return;
+    try {
+      const result = await outlinesApi.generateChapters(outlineId);
+      alert(`Successfully created ${result.chapters_created} chapters from outline`);
+      await fetchChapters(id);
+    } catch (error) {
+      console.error('Generate chapters error:', error);
+      alert('Error generating chapters from outline');
+    }
+  };
+
+  const handleManualOutlineSubmit = async () => {
+    if (!id || !manualOutlineForm.title.trim()) {
+      alert('Please provide a title for the outline');
+      return;
+    }
+    try {
+      await createOutline({
+        project_id: id,
+        title: manualOutlineForm.title,
+        description: manualOutlineForm.description,
+        structure: manualOutlineForm.structure,
+        notes: manualOutlineForm.notes,
+        version: '1.0',
+      });
+      setShowOutlineModal(false);
+      // Reset form
+      setManualOutlineForm({
+        title: '',
+        description: '',
+        notes: '',
+        structure: [
+          {
+            type: 'act',
+            title: 'Act 1',
+            description: '',
+            chapters: [
+              {
+                number: 1,
+                title: '',
+                summary: '',
+                scenes: [],
+                related_quests: [],
+                character_development: '',
+              },
+            ],
+          },
+        ],
+      });
+      await fetchOutlines(id);
+    } catch (error) {
+      console.error('Manual outline creation error:', error);
+      alert('Error creating outline');
+    }
+  };
+
+  const addAct = () => {
+    const newActNumber = manualOutlineForm.structure.length + 1;
+    setManualOutlineForm({
+      ...manualOutlineForm,
+      structure: [
+        ...manualOutlineForm.structure,
+        {
+          type: 'act',
+          title: `Act ${newActNumber}`,
+          description: '',
+          chapters: [],
+        },
+      ],
+    });
+  };
+
+  const addChapter = (actIndex: number) => {
+    const newStructure = [...manualOutlineForm.structure];
+    const act = newStructure[actIndex];
+    const newChapterNumber = act.chapters ? act.chapters.length + 1 : 1;
+    if (!act.chapters) {
+      act.chapters = [];
+    }
+    act.chapters.push({
+      number: newChapterNumber,
+      title: '',
+      summary: '',
+      scenes: [],
+      related_quests: [],
+      character_development: '',
+    });
+    setManualOutlineForm({ ...manualOutlineForm, structure: newStructure });
+  };
+
+  const updateAct = (actIndex: number, field: string, value: string) => {
+    const newStructure = [...manualOutlineForm.structure];
+    (newStructure[actIndex] as any)[field] = value;
+    setManualOutlineForm({ ...manualOutlineForm, structure: newStructure });
+  };
+
+  const updateChapter = (actIndex: number, chapterIndex: number, field: string, value: string) => {
+    const newStructure = [...manualOutlineForm.structure];
+    const chapter = newStructure[actIndex].chapters![chapterIndex];
+    (chapter as any)[field] = value;
+    setManualOutlineForm({ ...manualOutlineForm, structure: newStructure });
+  };
+
+  const removeAct = (actIndex: number) => {
+    const newStructure = manualOutlineForm.structure.filter((_, i) => i !== actIndex);
+    setManualOutlineForm({ ...manualOutlineForm, structure: newStructure });
+  };
+
+  const removeChapter = (actIndex: number, chapterIndex: number) => {
+    const newStructure = [...manualOutlineForm.structure];
+    newStructure[actIndex].chapters = newStructure[actIndex].chapters!.filter((_, i) => i !== chapterIndex);
+    setManualOutlineForm({ ...manualOutlineForm, structure: newStructure });
+  };
+
+  const handleDeleteProject = async () => {
+    if (!id) return;
+
+    const confirmDelete = window.confirm(
+      `Are you sure you want to delete "${currentProject?.title}" and all its related data? This action cannot be undone.`
+    );
+
+    if (!confirmDelete) return;
+
+    try {
+      await deleteProject(id);
+      navigate('/projects');
+    } catch (error) {
+      console.error('Error deleting project:', error);
+      alert('Failed to delete project');
+    }
+  };
+
   if (!currentProject) {
     return <div>Loading...</div>;
   }
@@ -425,28 +671,70 @@ export default function ProjectDetailPage() {
   return (
     <div>
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-800">{currentProject.title}</h1>
-        <p className="text-gray-600 mt-2">{currentProject.description}</p>
-        <span className="inline-block mt-2 text-sm text-indigo-600 font-medium">
-          {currentProject.genre}
-        </span>
+        <div className="flex justify-between items-start">
+          <div className="flex-1">
+            <h1 className="text-3xl font-bold text-gray-800">{currentProject.title}</h1>
+            <p className="text-gray-600 mt-2">{currentProject.description}</p>
+            <span className="inline-block mt-2 text-sm text-indigo-600 font-medium">
+              {currentProject.genre}
+            </span>
+          </div>
+          <button
+            onClick={handleDeleteProject}
+            className="ml-4 bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700 transition-colors"
+            title="Delete Project"
+          >
+            Delete Project
+          </button>
+        </div>
       </div>
 
       <div className="border-b border-gray-200 mb-6">
         <nav className="flex space-x-8">
-          {['chapters', 'characters', 'quests', 'world', 'outline', 'ai'].map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab as any)}
-              className={`py-4 px-1 border-b-2 font-medium text-sm ${
-                activeTab === tab
-                  ? 'border-indigo-500 text-indigo-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              {tab === 'world' ? 'World States' : tab === 'outline' ? 'Book Outline' : tab.charAt(0).toUpperCase() + tab.slice(1)}
-            </button>
-          ))}
+          {['world', 'characters', 'quests', 'outline', 'chapters', 'ai'].map((tab) => {
+            // Calculate completion status for progress indicators
+            let hasItems = false;
+            let itemCount = 0;
+            if (tab === 'world') {
+              hasItems = worldStates.length > 0;
+              itemCount = worldStates.length;
+            } else if (tab === 'characters') {
+              hasItems = characters.length > 0;
+              itemCount = characters.length;
+            } else if (tab === 'quests') {
+              hasItems = quests.length > 0;
+              itemCount = quests.length;
+            } else if (tab === 'outline') {
+              hasItems = outlines.length > 0;
+              itemCount = outlines.length;
+            } else if (tab === 'chapters') {
+              hasItems = chapters.length > 0;
+              itemCount = chapters.length;
+            }
+
+            return (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab as any)}
+                className={`py-4 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
+                  activeTab === tab
+                    ? 'border-indigo-500 text-indigo-600'
+                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                }`}
+              >
+                {tab === 'world' ? 'World States' : tab === 'outline' ? 'Book Outline' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+                {tab !== 'ai' && (
+                  <span className={`text-xs px-2 py-0.5 rounded-full ${
+                    hasItems
+                      ? 'bg-green-100 text-green-700'
+                      : 'bg-gray-100 text-gray-500'
+                  }`}>
+                    {hasItems ? `✓ ${itemCount}` : '○'}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </nav>
       </div>
 
@@ -463,18 +751,56 @@ export default function ProjectDetailPage() {
           </div>
           <div className="space-y-4">
             {chapters.map((chapter) => (
-              <Link
+              <div
                 key={chapter.id}
-                to={`/projects/${id}/chapters/${chapter.id}`}
-                className="block bg-white p-4 rounded-lg shadow hover:shadow-lg transition-shadow"
+                className="bg-white p-4 rounded-lg shadow hover:shadow-lg transition-shadow"
               >
-                <h3 className="font-bold text-lg">{chapter.title}</h3>
-                <p className="text-gray-600 text-sm mt-1">{chapter.summary}</p>
-                <span className="text-xs text-gray-500">{chapter.word_count} words</span>
-              </Link>
+                <div className="flex justify-between items-start">
+                  <Link
+                    to={`/projects/${id}/chapters/${chapter.id}`}
+                    className="flex-1"
+                  >
+                    <h3 className="font-bold text-lg hover:text-indigo-600">{chapter.title}</h3>
+                    <p className="text-gray-600 text-sm mt-1">{chapter.summary}</p>
+                    <span className="text-xs text-gray-500">{chapter.word_count} words</span>
+                  </Link>
+                  <button
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (window.confirm(`Are you sure you want to delete "${chapter.title}"?`)) {
+                        deleteChapter(chapter.id);
+                      }
+                    }}
+                    className="ml-4 text-red-600 hover:text-red-800 text-sm"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
             ))}
             {chapters.length === 0 && (
-              <p className="text-gray-500">No chapters yet. Create your first chapter!</p>
+              <div className="bg-indigo-50 border-2 border-indigo-200 rounded-lg p-6 text-center">
+                <div className="text-indigo-600 text-4xl mb-3">✍️</div>
+                <h3 className="text-lg font-semibold text-gray-800 mb-2">Ready to Write!</h3>
+                <p className="text-gray-600 mb-4">
+                  Chapters are where you bring your story to life. Write the actual narrative content with all your world-building in place.
+                </p>
+                {worldStates.length === 0 || characters.length === 0 || quests.length === 0 || outlines.length === 0 ? (
+                  <p className="text-sm text-amber-600 mb-4">
+                    ⚠️ <strong>Recommended:</strong> Complete all previous steps first. You should have World States, Characters, Quests, and a Book Outline before writing chapters.
+                  </p>
+                ) : (
+                  <p className="text-sm text-gray-500 mb-4">
+                    💡 <strong>Tip:</strong> Everything is in place! You can now write chapters with full context of your world, characters, quests, and story structure.
+                  </p>
+                )}
+                <button
+                  onClick={handleCreateChapter}
+                  className="bg-indigo-600 text-white px-6 py-3 rounded-lg hover:bg-indigo-700 font-medium"
+                >
+                  Write Your First Chapter
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -494,16 +820,55 @@ export default function ProjectDetailPage() {
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
             {characters.map((character) => (
               <div key={character.id} className="bg-white p-4 rounded-lg shadow">
-                <h3 className="font-bold text-lg">{character.name}</h3>
-                <p className="text-sm text-gray-600">{character.class_name} - Level {character.level}</p>
-                <div className="mt-2 text-xs text-gray-500">
-                  <div>STR: {character.stats.strength} | INT: {character.stats.intelligence}</div>
-                  <div>AGI: {character.stats.agility} | VIT: {character.stats.vitality}</div>
+                <div className="flex justify-between items-start">
+                  <div className="flex-1">
+                    <h3 className="font-bold text-lg">{character.name}</h3>
+                    <p className="text-sm text-gray-600">{character.class_name} - Level {character.level}</p>
+                    <div className="mt-2 text-xs text-gray-500">
+                      <div>STR: {character.stats.strength} | INT: {character.stats.intelligence}</div>
+                      <div>AGI: {character.stats.agility} | VIT: {character.stats.vitality}</div>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-2 ml-2">
+                    <button
+                      onClick={() => handleEditCharacter(character)}
+                      className="text-indigo-600 hover:text-indigo-800 text-sm font-medium"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleDeleteCharacter(character.id, character.name)}
+                      className="text-red-600 hover:text-red-800 text-sm font-medium"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
             {characters.length === 0 && (
-              <p className="text-gray-500">No characters yet. Create your first character!</p>
+              <div className="bg-purple-50 border-2 border-purple-200 rounded-lg p-6 text-center">
+                <div className="text-purple-600 text-4xl mb-3">⚔️</div>
+                <h3 className="text-lg font-semibold text-gray-800 mb-2">Build Your Cast</h3>
+                <p className="text-gray-600 mb-4">
+                  Characters are the heroes, villains, and NPCs that populate your world. Define their stats, skills, and progression.
+                </p>
+                {worldStates.length === 0 ? (
+                  <p className="text-sm text-amber-600 mb-4">
+                    ⚠️ <strong>Recommended:</strong> Create a World State first to define the game mechanics (stats, skills, classes) that your characters will use.
+                  </p>
+                ) : (
+                  <p className="text-sm text-gray-500 mb-4">
+                    💡 <strong>Tip:</strong> Your characters should align with the game rules you've established in your World State.
+                  </p>
+                )}
+                <button
+                  onClick={handleCreateCharacter}
+                  className="bg-indigo-600 text-white px-6 py-3 rounded-lg hover:bg-indigo-700 font-medium"
+                >
+                  Create Your First Character
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -524,22 +889,57 @@ export default function ProjectDetailPage() {
             {quests.map((quest) => (
               <div key={quest.id} className="bg-white p-4 rounded-lg shadow">
                 <div className="flex justify-between items-start">
-                  <div>
+                  <div className="flex-1">
                     <h3 className="font-bold text-lg">{quest.title}</h3>
                     <p className="text-sm text-gray-600 mt-1">{quest.description}</p>
                   </div>
-                  <span className={`px-3 py-1 rounded text-xs font-medium ${
-                    quest.status === 'completed' ? 'bg-green-100 text-green-800' :
-                    quest.status === 'in_progress' ? 'bg-blue-100 text-blue-800' :
-                    'bg-gray-100 text-gray-800'
-                  }`}>
-                    {quest.status.replace('_', ' ')}
-                  </span>
+                  <div className="flex items-center gap-3 ml-4">
+                    <span className={`px-3 py-1 rounded text-xs font-medium ${
+                      quest.status === 'completed' ? 'bg-green-100 text-green-800' :
+                      quest.status === 'in_progress' ? 'bg-blue-100 text-blue-800' :
+                      'bg-gray-100 text-gray-800'
+                    }`}>
+                      {quest.status.replace('_', ' ')}
+                    </span>
+                    <button
+                      onClick={() => handleEditQuest(quest)}
+                      className="text-indigo-600 hover:text-indigo-800 text-sm font-medium"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleDeleteQuest(quest.id, quest.title)}
+                      className="text-red-600 hover:text-red-800 text-sm font-medium"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
             {quests.length === 0 && (
-              <p className="text-gray-500">No quests yet. Create your first quest!</p>
+              <div className="bg-amber-50 border-2 border-amber-200 rounded-lg p-6 text-center">
+                <div className="text-amber-600 text-4xl mb-3">📜</div>
+                <h3 className="text-lg font-semibold text-gray-800 mb-2">Design Your Quests</h3>
+                <p className="text-gray-600 mb-4">
+                  Quests drive the narrative forward with objectives, rewards, and progression. Create main storylines and side quests.
+                </p>
+                {worldStates.length === 0 || characters.length === 0 ? (
+                  <p className="text-sm text-amber-600 mb-4">
+                    ⚠️ <strong>Recommended:</strong> Create World States and Characters first. Quests work best when you have a world and characters to interact with them.
+                  </p>
+                ) : (
+                  <p className="text-sm text-gray-500 mb-4">
+                    💡 <strong>Tip:</strong> Design quests that showcase your characters' abilities and fit within your world's lore.
+                  </p>
+                )}
+                <button
+                  onClick={handleCreateQuest}
+                  className="bg-indigo-600 text-white px-6 py-3 rounded-lg hover:bg-indigo-700 font-medium"
+                >
+                  Create Your First Quest
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -607,7 +1007,22 @@ export default function ProjectDetailPage() {
               </div>
             ))}
             {worldStates.length === 0 && (
-              <p className="text-gray-500">No world states yet. Create your first world state!</p>
+              <div className="bg-blue-50 border-2 border-blue-200 rounded-lg p-6 text-center">
+                <div className="text-blue-600 text-4xl mb-3">🌍</div>
+                <h3 className="text-lg font-semibold text-gray-800 mb-2">Start Your Journey Here</h3>
+                <p className="text-gray-600 mb-4">
+                  World States define the foundation of your litRPG story - the game mechanics, magic systems, locations, and rules that govern your universe.
+                </p>
+                <p className="text-sm text-gray-500 mb-4">
+                  💡 <strong>Tip:</strong> Create your world state first to establish the RPG rules. This helps ensure characters, quests, and chapters are consistent with your game mechanics.
+                </p>
+                <button
+                  onClick={handleCreateWorldState}
+                  className="bg-indigo-600 text-white px-6 py-3 rounded-lg hover:bg-indigo-700 font-medium"
+                >
+                  Create Your First World State
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -632,12 +1047,20 @@ export default function ProjectDetailPage() {
                     <h3 className="font-bold text-xl mb-2">{outline.title}</h3>
                     <p className="text-gray-600">{outline.description}</p>
                   </div>
-                  <button
-                    onClick={() => deleteOutline(outline.id)}
-                    className="text-red-600 hover:text-red-800 text-sm"
-                  >
-                    Delete
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => handleGenerateChaptersFromOutline(outline.id)}
+                      className="px-3 py-1 bg-green-600 text-white text-sm rounded hover:bg-green-700"
+                    >
+                      Generate Chapters
+                    </button>
+                    <button
+                      onClick={() => deleteOutline(outline.id)}
+                      className="text-red-600 hover:text-red-800 text-sm"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
 
                 {outline.structure && outline.structure.length > 0 && (
@@ -678,7 +1101,28 @@ export default function ProjectDetailPage() {
               </div>
             ))}
             {outlines.length === 0 && (
-              <p className="text-gray-500">No outlines yet. Create your first book outline!</p>
+              <div className="bg-green-50 border-2 border-green-200 rounded-lg p-6 text-center">
+                <div className="text-green-600 text-4xl mb-3">📚</div>
+                <h3 className="text-lg font-semibold text-gray-800 mb-2">Structure Your Story</h3>
+                <p className="text-gray-600 mb-4">
+                  Book Outlines organize your narrative into acts, arcs, and chapters. Plan the flow of your story and character development.
+                </p>
+                {worldStates.length === 0 || characters.length === 0 || quests.length === 0 ? (
+                  <p className="text-sm text-amber-600 mb-4">
+                    ⚠️ <strong>Recommended:</strong> Create World States, Characters, and Quests first. Your outline will reference these elements to plan how they evolve throughout the story.
+                  </p>
+                ) : (
+                  <p className="text-sm text-gray-500 mb-4">
+                    💡 <strong>Tip:</strong> Now that you have your world, characters, and quests defined, you can plan how they all come together in your narrative.
+                  </p>
+                )}
+                <button
+                  onClick={() => setShowOutlineModal(true)}
+                  className="bg-indigo-600 text-white px-6 py-3 rounded-lg hover:bg-indigo-700 font-medium"
+                >
+                  Create Your Book Outline
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -996,9 +1440,12 @@ export default function ProjectDetailPage() {
           <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
             <div className="p-6">
               <div className="flex justify-between items-center mb-6">
-                <h2 className="text-2xl font-bold">Create Character</h2>
+                <h2 className="text-2xl font-bold">{editingCharacterId ? 'Edit Character' : 'Create Character'}</h2>
                 <button
-                  onClick={() => setShowCharacterModal(false)}
+                  onClick={() => {
+                    setShowCharacterModal(false);
+                    setEditingCharacterId(null);
+                  }}
                   className="text-gray-500 hover:text-gray-700 text-2xl"
                 >
                   ×
@@ -1253,7 +1700,7 @@ export default function ProjectDetailPage() {
                       disabled={!characterForm.name}
                       className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
                     >
-                      Create Character
+                      {editingCharacterId ? 'Update Character' : 'Create Character'}
                     </button>
                   </div>
                 </div>
@@ -1314,9 +1761,12 @@ export default function ProjectDetailPage() {
           <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
             <div className="p-6">
               <div className="flex justify-between items-center mb-6">
-                <h2 className="text-2xl font-bold">Create Quest</h2>
+                <h2 className="text-2xl font-bold">{editingQuestId ? 'Edit Quest' : 'Create Quest'}</h2>
                 <button
-                  onClick={() => setShowQuestModal(false)}
+                  onClick={() => {
+                    setShowQuestModal(false);
+                    setEditingQuestId(null);
+                  }}
                   className="text-gray-500 hover:text-gray-700 text-2xl"
                 >
                   ×
@@ -1494,7 +1944,7 @@ export default function ProjectDetailPage() {
                       disabled={!questForm.title}
                       className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
                     >
-                      Create Quest
+                      {editingQuestId ? 'Update Quest' : 'Create Quest'}
                     </button>
                   </div>
                 </div>
@@ -1588,20 +2038,154 @@ export default function ProjectDetailPage() {
                 </button>
               </div>
 
-              {/* Manual mode is not implemented - show message */}
+              {/* Manual Entry Form */}
               {outlineMode === 'manual' && (
                 <div className="space-y-6">
-                  <div className="bg-blue-50 p-6 rounded-lg border border-blue-200">
-                    <h3 className="font-semibold text-blue-900 mb-2">Manual Entry Not Yet Available</h3>
-                    <p className="text-blue-800">
-                      Manual outline creation is coming soon! For now, please use the AI Generate mode to create
-                      outlines based on your existing characters, quests, and world states.
-                    </p>
+                  {/* Basic Info */}
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">
+                        Outline Title <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={manualOutlineForm.title}
+                        onChange={(e) => setManualOutlineForm({ ...manualOutlineForm, title: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                        placeholder="e.g., Main Story Arc"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-2">Description</label>
+                      <textarea
+                        value={manualOutlineForm.description}
+                        onChange={(e) => setManualOutlineForm({ ...manualOutlineForm, description: e.target.value })}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                        rows={2}
+                        placeholder="Brief description of this outline"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Acts and Chapters */}
+                  <div className="space-y-4">
+                    <div className="flex justify-between items-center">
+                      <h3 className="font-semibold text-lg">Story Structure</h3>
+                      <button
+                        onClick={addAct}
+                        className="px-3 py-1 bg-green-600 text-white text-sm rounded hover:bg-green-700"
+                      >
+                        + Add Act
+                      </button>
+                    </div>
+
+                    {manualOutlineForm.structure.map((act, actIdx) => (
+                      <div key={actIdx} className="border border-gray-300 rounded-lg p-4 space-y-3">
+                        <div className="flex justify-between items-start">
+                          <div className="flex-1 space-y-2">
+                            <input
+                              type="text"
+                              value={act.title}
+                              onChange={(e) => updateAct(actIdx, 'title', e.target.value)}
+                              className="w-full px-3 py-2 border border-gray-300 rounded"
+                              placeholder="Act title"
+                            />
+                            <textarea
+                              value={act.description}
+                              onChange={(e) => updateAct(actIdx, 'description', e.target.value)}
+                              className="w-full px-3 py-2 border border-gray-300 rounded"
+                              rows={2}
+                              placeholder="Act description"
+                            />
+                          </div>
+                          <button
+                            onClick={() => removeAct(actIdx)}
+                            className="ml-2 text-red-600 hover:text-red-800 text-sm"
+                          >
+                            Remove
+                          </button>
+                        </div>
+
+                        {/* Chapters */}
+                        <div className="ml-4 space-y-2">
+                          <div className="flex justify-between items-center">
+                            <h4 className="font-medium text-sm text-gray-700">Chapters</h4>
+                            <button
+                              onClick={() => addChapter(actIdx)}
+                              className="px-2 py-1 bg-blue-600 text-white text-xs rounded hover:bg-blue-700"
+                            >
+                              + Add Chapter
+                            </button>
+                          </div>
+
+                          {act.chapters?.map((chapter, chIdx) => (
+                            <div key={chIdx} className="bg-gray-50 p-3 rounded space-y-2">
+                              <div className="flex justify-between items-start">
+                                <div className="flex-1 space-y-2">
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="number"
+                                      value={chapter.number}
+                                      onChange={(e) => updateChapter(actIdx, chIdx, 'number', e.target.value)}
+                                      className="w-20 px-2 py-1 border border-gray-300 rounded text-sm"
+                                      placeholder="Ch #"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={chapter.title}
+                                      onChange={(e) => updateChapter(actIdx, chIdx, 'title', e.target.value)}
+                                      className="flex-1 px-2 py-1 border border-gray-300 rounded text-sm"
+                                      placeholder="Chapter title"
+                                    />
+                                  </div>
+                                  <textarea
+                                    value={chapter.summary}
+                                    onChange={(e) => updateChapter(actIdx, chIdx, 'summary', e.target.value)}
+                                    className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                                    rows={2}
+                                    placeholder="Chapter summary"
+                                  />
+                                </div>
+                                <button
+                                  onClick={() => removeChapter(actIdx, chIdx)}
+                                  className="ml-2 text-red-600 hover:text-red-800 text-xs"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Notes */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Notes</label>
+                    <textarea
+                      value={manualOutlineForm.notes}
+                      onChange={(e) => setManualOutlineForm({ ...manualOutlineForm, notes: e.target.value })}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg"
+                      rows={3}
+                      placeholder="Additional notes about this outline"
+                    />
+                  </div>
+
+                  {/* Submit Buttons */}
+                  <div className="flex justify-end space-x-4 pt-4">
                     <button
-                      onClick={() => setOutlineMode('ai')}
-                      className="mt-4 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700"
+                      onClick={() => setShowOutlineModal(false)}
+                      className="px-6 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
                     >
-                      Switch to AI Generate
+                      Cancel
+                    </button>
+                    <button
+                      onClick={handleManualOutlineSubmit}
+                      disabled={!manualOutlineForm.title.trim()}
+                      className="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      Create Outline
                     </button>
                   </div>
                 </div>
