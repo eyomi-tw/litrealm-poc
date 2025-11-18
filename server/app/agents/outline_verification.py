@@ -2,6 +2,7 @@
 
 from typing import Dict, List, Any, Optional
 from app.config import settings
+from app.agents.json_parser import extract_and_parse_json
 
 
 class VerificationResult:
@@ -612,23 +613,17 @@ Respond with ONLY valid JSON."""
                 system_prompt="You are a narrative quality analyzer. Respond ONLY with valid JSON."
             )
 
-            # Extract JSON
-            json_start = result_text.find('{')
-            json_end = result_text.rfind('}') + 1
-            if json_start >= 0 and json_end > json_start:
-                json_str = result_text[json_start:json_end]
-                result_data = json.loads(json_str)
+            # Use robust JSON parser
+            result_data = extract_and_parse_json(result_text, fallback_on_error=False)
 
-                return VerificationResult(
-                    agent_name=agent_name,
-                    passed=result_data.get("score", 0) >= 0.7,
-                    score=result_data.get("score", 0),
-                    issues=result_data.get("issues", []),
-                    suggestions=result_data.get("suggestions", []),
-                    details={"analysis": result_data.get("analysis", "")}
-                )
-            else:
-                raise ValueError("No JSON found in AI response")
+            return VerificationResult(
+                agent_name=agent_name,
+                passed=result_data.get("score", 0) >= 0.7,
+                score=result_data.get("score", 0),
+                issues=result_data.get("issues", []),
+                suggestions=result_data.get("suggestions", []),
+                details={"analysis": result_data.get("analysis", "")}
+            )
 
         except Exception as e:
             return VerificationResult(
