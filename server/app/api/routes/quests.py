@@ -50,27 +50,39 @@ async def create_quest(
     db: AsyncSession = Depends(get_db)
 ) -> Quest:
     """Create a new quest in a project."""
-    # Verify project access
-    await verify_project_access(quest_data.project_id, current_user, db)
+    try:
+        print(f"[DEBUG] Creating quest with data: {quest_data.model_dump()}")
 
-    # Convert Pydantic enum to SQLAlchemy enum
-    status_value = QuestStatus(quest_data.status.value if hasattr(quest_data.status, 'value') else quest_data.status)
+        # Verify project access
+        await verify_project_access(quest_data.project_id, current_user, db)
+        print(f"[DEBUG] Project access verified for project_id: {quest_data.project_id}")
 
-    new_quest = Quest(
-        project_id=quest_data.project_id,
-        title=quest_data.title,
-        description=quest_data.description,
-        objectives=quest_data.objectives or [],
-        status=status_value,
-        rewards=quest_data.rewards or {},
-        prerequisites=quest_data.prerequisites or []
-    )
+        # Convert Pydantic enum to SQLAlchemy enum
+        status_value = QuestStatus(quest_data.status.value if hasattr(quest_data.status, 'value') else quest_data.status)
+        print(f"[DEBUG] Status converted: {status_value}")
 
-    db.add(new_quest)
-    await db.commit()
-    await db.refresh(new_quest)
+        new_quest = Quest(
+            project_id=quest_data.project_id,
+            title=quest_data.title,
+            description=quest_data.description,
+            objectives=quest_data.objectives or [],
+            status=status_value,
+            rewards=quest_data.rewards or {},
+            prerequisites=quest_data.prerequisites or []
+        )
 
-    return new_quest
+        print(f"[DEBUG] Quest object created, adding to db...")
+        db.add(new_quest)
+        await db.commit()
+        await db.refresh(new_quest)
+
+        print(f"[DEBUG] Quest created successfully with id: {new_quest.id}")
+        return new_quest
+    except Exception as e:
+        print(f"[ERROR] Failed to create quest: {type(e).__name__}: {str(e)}")
+        import traceback
+        print(f"[ERROR] Traceback: {traceback.format_exc()}")
+        raise
 
 
 @router.get("/project/{project_id}", response_model=List[QuestResponse])
