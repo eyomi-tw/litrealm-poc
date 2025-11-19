@@ -773,7 +773,7 @@ class LengthValidatorAgent:
             details={
                 "total_chapters": total_chapters,
                 "requested_chapters": requested_chapters,
-                "difference": diff if requested_chapters > 0 else 0
+                "difference": total_chapters - requested_chapters if requested_chapters > 0 else 0
             }
         )
 
