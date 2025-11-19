@@ -494,7 +494,15 @@ class PacingAnalyzerAgent:
         outline_data: Dict[str, Any],
         requested_chapters: int
     ) -> VerificationResult:
-        """Verify story pacing is appropriate."""
+        """Verify story pacing and act structure (NOT total chapter count - see LengthValidator).
+
+        This agent focuses on PACING concerns:
+        - Act balance and distribution
+        - Reasonable act count
+        - Chapter distribution across acts
+
+        Note: Total chapter count validation is handled by LengthValidatorAgent.
+        """
         issues = []
         score = 1.0
 
@@ -509,45 +517,44 @@ class PacingAnalyzerAgent:
             act_chapter_counts.append(chapter_count)
             total_chapters += chapter_count
 
-        # Check total chapter count vs requested (requested is minimum)
-        if requested_chapters > 0:
-            if total_chapters < requested_chapters:
-                shortage = requested_chapters - total_chapters
-                issues.append(f"Insufficient chapters: got {total_chapters}, minimum required is {requested_chapters} (short by {shortage})")
-                score = 0.0  # Automatic failure for insufficient chapters
-            elif total_chapters > requested_chapters + 3:
-                # Significantly over target may indicate pacing issues
-                excess = total_chapters - requested_chapters
-                issues.append(f"Significantly more chapters than requested: got {total_chapters}, minimum was {requested_chapters} (excess: {excess})")
-                score -= 0.2
-
-        # Check act balance
+        # Check act balance (PACING-SPECIFIC)
         if act_chapter_counts:
             avg_chapters_per_act = total_chapters / len(act_chapter_counts)
 
             for i, count in enumerate(act_chapter_counts):
                 if count == 0:
-                    issues.append(f"Act {i} has no chapters")
-                    score -= 0.2
+                    issues.append(f"Act {i+1} has no chapters - empty acts disrupt pacing")
+                    score -= 0.3
                 elif count < avg_chapters_per_act * 0.3:
-                    issues.append(f"Act {i} has very few chapters ({count}) - may be underdeveloped")
-                    score -= 0.1
+                    issues.append(f"Act {i+1} has very few chapters ({count}) compared to average ({avg_chapters_per_act:.1f}) - may be underdeveloped")
+                    score -= 0.15
 
-        # Check for reasonable act count
+        # Check for reasonable act count (PACING-SPECIFIC)
         if len(structure) < 2:
-            issues.append("Only 1 act - stories benefit from multi-act structure")
-            score -= 0.15
+            issues.append("Only 1 act - stories benefit from multi-act structure for better pacing")
+            score -= 0.2
         elif len(structure) > 7:
-            issues.append(f"{len(structure)} acts may be excessive")
-            score -= 0.1
+            issues.append(f"{len(structure)} acts may be excessive - consider 3-5 acts for clearer story progression")
+            score -= 0.15
+
+        # Check for severe imbalance in chapter distribution (PACING-SPECIFIC)
+        if act_chapter_counts and len(act_chapter_counts) > 1:
+            non_empty_counts = [c for c in act_chapter_counts if c > 0]
+            if non_empty_counts:
+                max_chapters = max(non_empty_counts)
+                min_chapters = min(non_empty_counts)
+                if max_chapters / min_chapters > 3:
+                    issues.append(f"Severe chapter imbalance: largest act has {max_chapters} chapters, smallest has {min_chapters} - this may disrupt pacing")
+                    score -= 0.2
 
         score = max(0.0, min(1.0, score))
 
         suggestions = []
         if issues:
-            if requested_chapters > 0:
-                suggestions.append(f"Aim for at least {requested_chapters} chapters distributed across 3-5 acts")
-            suggestions.append("Balance chapter counts across acts for better pacing")
+            suggestions.append("Aim for 3-5 acts with balanced chapter distribution")
+            if requested_chapters > 0 and len(structure) > 0:
+                ideal_per_act = requested_chapters // max(3, min(5, len(structure)))
+                suggestions.append(f"Consider ~{ideal_per_act} chapters per act for balanced pacing")
 
         return VerificationResult(
             agent_name="Pacing Analyzer",
