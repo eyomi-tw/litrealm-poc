@@ -192,6 +192,22 @@ Fixed issue where LLM was generating significantly fewer chapters than requested
 - `fccfea8` - "Fix undefined 'diff' variable in LengthValidatorAgent"
 - `4ebaa31` - "Strengthen chapter count requirements in LLM prompts"
 
+**10. Fixed Chapter Count Parameter Not Being Passed to Backend**
+Fixed critical bug where user-specified chapter count was ignored during AI outline generation:
+
+- **Root Cause**: The `numChapters` parameter was not being passed through the Zustand store layer
+- **Symptom**: User would specify 20 chapters in UI, but backend always received default of 10
+- **Fix** ([useProjectStore.ts:72, 364-366](client/src/stores/useProjectStore.ts)):
+  - Updated `generateOutlineWithAI` type signature to accept `numChapters?: number` parameter
+  - Updated implementation to pass `numChapters` through to API call
+  - API layer ([api.ts:245](client/src/services/api.ts)) already supported the parameter correctly
+
+**Impact**:
+- User-specified chapter counts now properly reach the AI generation backend
+- Works in conjunction with strengthened prompts and validation to ensure correct chapter count
+
+**Git Commit**: `63bd734` - "Fix chapter count parameter not being passed to AI outline generation"
+
 ---
 
 ## Previous Session: Chapter Completion Feature
