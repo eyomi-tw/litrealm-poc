@@ -173,6 +173,25 @@ Added comprehensive debugging for AI quest generation:
 - `ecedf6a` - "Add comprehensive debug logging to quest creation endpoint"
 - `a7ac75d` - "Improve AI quest generation JSON parsing with better error handling"
 
+**9. Strengthened Chapter Count Requirements in LLM Prompts**
+Fixed issue where LLM was generating significantly fewer chapters than requested (e.g., 8 instead of 20):
+
+- **Root Cause**: Prompts used weak language like "approximately" which allowed LLM to deviate significantly
+- **Fix** ([outline_refinement_graph.py](server/app/agents/outline_refinement_graph.py)):
+  - **Initial Generation Prompt** (lines 384-389): Changed from "approximately N chapters" to "MUST contain AT LEAST N chapters (this is a hard requirement)"
+  - **Refinement Prompt** (lines 241-244): Added explicit instruction "If the current outline has fewer than N chapters, you MUST add more chapters to meet the minimum requirement"
+  - **System Prompts**: Added chapter count requirement to both generation and refinement system prompts for emphasis
+  - **Acceptable Range**: Explicitly stated "N to N+2 chapters" as acceptable range, making it clear fewer than N is not allowed
+
+**Impact**:
+- LLM now treats chapter count as hard minimum requirement, not loose guideline
+- Refinement loops will explicitly add chapters if below minimum
+- Combined with validation agents that fail outlines with insufficient chapters, this creates a strong constraint system
+
+**Git Commits**:
+- `fccfea8` - "Fix undefined 'diff' variable in LengthValidatorAgent"
+- `4ebaa31` - "Strengthen chapter count requirements in LLM prompts"
+
 ---
 
 ## Previous Session: Chapter Completion Feature
