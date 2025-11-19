@@ -4,6 +4,7 @@ from typing import List, Dict
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.db.base import get_db
 from app.models.user import User
@@ -830,3 +831,178 @@ async def complete_chapter(
         "characters_captured": len(character_states),
         "quests_captured": len(quest_states)
     }
+
+
+@router.post("/{chapter_id}/verify", status_code=status.HTTP_200_OK)
+async def verify_chapter(
+    chapter_id: str,
+    target_word_count: int = None,
+    min_word_count: int = 500,
+    enable_ai_agents: bool = True,
+    check_sequence: bool = False,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Verify chapter content quality using AI agents.
+
+    This endpoint runs comprehensive validation on chapter content including:
+    - Structural integrity (completeness, word count)
+    - Content quality (outline alignment, character/quest consistency)
+    - Continuity (snapshot validation, sequence checking)
+    - Narrative quality (prose, pacing, character voice, show-don't-tell)
+
+    Args:
+        chapter_id: ID of chapter to verify
+        target_word_count: Expected word count (optional)
+        min_word_count: Minimum acceptable word count (default: 500)
+        enable_ai_agents: Enable AI-powered narrative quality agents (default: True)
+        check_sequence: Validate against previous chapter (default: False)
+
+    Returns:
+        Verification results with overall score and agent-specific feedback
+    """
+    from app.agents.chapter_verification import ChapterVerificationOrchestrator
+
+    # Get chapter with all related data
+    result = await db.execute(
+        select(Chapter)
+        .options(
+            selectinload(Chapter.snapshots)
+        )
+        .where(Chapter.id == chapter_id)
+    )
+    chapter = result.scalar_one_or_none()
+
+    if not chapter:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chapter not found"
+        )
+
+    # Verify user has access to the project
+    await verify_project_access(chapter.project_id, current_user, db)
+
+    # Build chapter data dict
+    chapter_data = {
+        "id": chapter.id,
+        "title": chapter.title,
+        "content": chapter.content,
+        "summary": chapter.summary,
+        "word_count": chapter.word_count,
+        "order": chapter.order,
+        "outline_id": chapter.outline_id,
+        "act_number": chapter.act_number,
+        "outline_chapter_number": chapter.outline_chapter_number,
+        "snapshots": [
+            {
+                "id": s.id,
+                "snapshot_type": s.snapshot_type.value if hasattr(s.snapshot_type, 'value') else s.snapshot_type,
+                "character_states": s.character_states,
+                "quest_states": s.quest_states,
+                "world_state_refs": s.world_state_refs
+            }
+            for s in chapter.snapshots
+        ] if chapter.snapshots else []
+    }
+
+    # Get project context
+    project_result = await db.execute(
+        select(Project).where(Project.id == chapter.project_id)
+    )
+    project = project_result.scalar_one()
+
+    # Get characters
+    char_result = await db.execute(
+        select(Character).where(Character.project_id == chapter.project_id)
+    )
+    characters = char_result.scalars().all()
+
+    # Get quests
+    quest_result = await db.execute(
+        select(Quest).where(Quest.project_id == chapter.project_id)
+    )
+    quests = quest_result.scalars().all()
+
+    # Get outline if linked
+    outline = None
+    if chapter.outline_id:
+        outline_result = await db.execute(
+            select(Outline).where(Outline.id == chapter.outline_id)
+        )
+        outline = outline_result.scalar_one_or_none()
+
+    # Get previous chapter if sequence check requested
+    previous_chapter = None
+    if check_sequence and chapter.order > 0:
+        prev_result = await db.execute(
+            select(Chapter)
+            .options(selectinload(Chapter.snapshots))
+            .where(
+                Chapter.project_id == chapter.project_id,
+                Chapter.order == chapter.order - 1
+            )
+        )
+        prev_chapter = prev_result.scalar_one_or_none()
+
+        if prev_chapter:
+            previous_chapter = {
+                "id": prev_chapter.id,
+                "title": prev_chapter.title,
+                "snapshots": [
+                    {
+                        "id": s.id,
+                        "snapshot_type": s.snapshot_type.value if hasattr(s.snapshot_type, 'value') else s.snapshot_type,
+                        "character_states": s.character_states,
+                        "quest_states": s.quest_states,
+                        "world_state_refs": s.world_state_refs
+                    }
+                    for s in prev_chapter.snapshots
+                ] if prev_chapter.snapshots else []
+            }
+
+    # Build project data
+    project_data = {
+        "id": project.id,
+        "title": project.title,
+        "genre": project.genre,
+        "description": project.description,
+        "characters": [
+            {
+                "id": char.id,
+                "name": char.name,
+                "role": char.role,
+                "description": char.description,
+                "personality_traits": char.personality_traits,
+                "importance": char.role  # Using role as importance proxy
+            }
+            for char in characters
+        ],
+        "quests": [
+            {
+                "id": quest.id,
+                "title": quest.title,
+                "description": quest.description,
+                "status": quest.status.value if hasattr(quest.status, 'value') else quest.status
+            }
+            for quest in quests
+        ],
+        "outline": outline.content if outline else None
+    }
+
+    if previous_chapter:
+        project_data["previous_chapter"] = previous_chapter
+
+    # Run verification
+    orchestrator = ChapterVerificationOrchestrator()
+
+    verification_results = orchestrator.verify_chapter(
+        chapter_data=chapter_data,
+        project_data=project_data,
+        target_word_count=target_word_count,
+        min_word_count=min_word_count,
+        enable_ai_agents=enable_ai_agents,
+        check_sequence=check_sequence
+    )
+
+    return verification_results
