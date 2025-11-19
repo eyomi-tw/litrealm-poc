@@ -284,6 +284,60 @@ if max_chapters / min_chapters > 3:
 
 **Git Commit**: `410507c` - "Refactor chapter count validation: separate pacing from length concerns"
 
+**13. Improved Verification Agent Design: Standardized Thresholds and Configurable Weights**
+Improved validation system reliability and maintainability with better agent configuration:
+
+- **Problem**: Inconsistent design across verification agents
+  - Inconsistent pass thresholds (0.7, 0.8, 0.9) without clear reasoning
+  - Length Validator only had 0.02 weight despite being critical
+  - Hardcoded weights difficult to customize
+  - No metadata indicating which agents are critical
+
+- **Solution** ([outline_verification.py](server/app/agents/outline_verification.py)):
+  - **Standardized Pass Thresholds by Category**:
+    - Structural agents (Schema, Completeness, Consistency): `>= 0.8` (strict, fundamental)
+    - **Critical agents (Length, Pacing): `>= 0.8`** (strict, mandatory)
+    - Content agents (Characters, Quests, World): `>= 0.7` (lenient, optional elements)
+    - Narrative AI agents: `>= 0.7` (lenient, subjective)
+    - Technical agents (Duplicates): `>= 0.8`
+    - Meta agents: `>= 0.7`
+
+  - **Added `is_critical` Flag to VerificationResult** (lines 8-39):
+    - New `is_critical: bool = False` parameter
+    - Exposed in `to_dict()` for API responses
+    - Length Validator: `is_critical=True`
+    - Pacing Analyzer: `is_critical=True`
+    - All other agents: `is_critical=False`
+
+  - **Made ScoringAgent Weights Configurable** (lines 886-943):
+    - Created `DEFAULT_WEIGHTS` class attribute with clear categorization
+    - `calculate_overall_score()` now accepts `custom_weights` parameter
+    - **Rebalanced weights to reflect importance**:
+      - Length Validator: 0.15 (up from 0.02!)
+      - Pacing Analyzer: 0.15 (up from 0.10)
+      - Structural agents: 30% total
+      - Critical agents: 30% total (reflects mandatory nature)
+      - Content: 20%, Narrative: 15%, Technical/Meta: 5%
+
+  - **Enhanced Overall Score Details** (lines 976-994):
+    - Added `critical_agents` count
+    - Added `failed_critical_agents` list
+    - Better visibility into which critical agents failed
+
+**Benefits**:
+1. **Consistent Standards**: Clear threshold policy by agent category
+2. **Proper Weight Distribution**: Critical agents now have appropriate influence (30% vs 12%)
+3. **Customizable**: Projects can override weights for specific needs
+4. **Better Reporting**: API responses show which agents are critical
+5. **Self-Documenting**: Comments explain weight allocations and thresholds
+
+**Weight Rebalancing Impact**:
+- **Before**: Outline with failed Length Validator (0.0 score) could still get 80%+ overall
+- **After**: Length/Pacing failures have 15% weight each, significantly lowering overall score
+- **Result**: Critical failures appropriately affect refinement decisions
+
+**Git Commit**: (pending) - "Standardize agent thresholds and make scoring weights configurable"
+
 ---
 
 ## Previous Session: Chapter Completion Feature

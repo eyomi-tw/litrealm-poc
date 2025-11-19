@@ -15,7 +15,8 @@ class VerificationResult:
         score: float,
         issues: List[str],
         suggestions: List[str],
-        details: Optional[Dict[str, Any]] = None
+        details: Optional[Dict[str, Any]] = None,
+        is_critical: bool = False
     ):
         self.agent_name = agent_name
         self.passed = passed
@@ -23,6 +24,7 @@ class VerificationResult:
         self.issues = issues
         self.suggestions = suggestions
         self.details = details or {}
+        self.is_critical = is_critical
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary format."""
@@ -32,7 +34,8 @@ class VerificationResult:
             "score": self.score,
             "issues": self.issues,
             "suggestions": self.suggestions,
-            "details": self.details
+            "details": self.details,
+            "is_critical": self.is_critical
         }
 
 
@@ -103,11 +106,12 @@ class SchemaValidatorAgent:
 
         return VerificationResult(
             agent_name="Schema Validator",
-            passed=score >= 0.8,
+            passed=score >= 0.8,  # Structural agents require 0.8
             score=score,
             issues=issues,
             suggestions=suggestions,
-            details={"fields_checked": required_fields}
+            details={"fields_checked": required_fields},
+            is_critical=False
         )
 
 
@@ -170,11 +174,12 @@ class CompletenessAgent:
 
         return VerificationResult(
             agent_name="Completeness",
-            passed=score >= 0.8,
+            passed=score >= 0.8,  # Structural agents require 0.8
             score=score,
             issues=issues,
             suggestions=suggestions,
-            details={"total_chapters": total_chapters if 'structure' in outline_data else 0}
+            details={"total_chapters": total_chapters if 'structure' in outline_data else 0},
+            is_critical=False
         )
 
 
@@ -239,7 +244,7 @@ class ConsistencyAgent:
 
         return VerificationResult(
             agent_name="Consistency",
-            passed=score >= 0.8,
+            passed=score >= 0.8,  # Structural agents require 0.8
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -247,7 +252,8 @@ class ConsistencyAgent:
                 "total_acts": len(structure),
                 "total_chapters": len(all_chapter_numbers),
                 "chapter_numbers": all_chapter_numbers
-            }
+            },
+            is_critical=False
         )
 
 
@@ -315,7 +321,7 @@ class CharacterContinuityAgent:
 
         return VerificationResult(
             agent_name="Character Continuity",
-            passed=score >= 0.7,
+            passed=score >= 0.7,  # Content agents require 0.7 (lenient)
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -323,7 +329,8 @@ class CharacterContinuityAgent:
                 "total_characters": len(character_names),
                 "mentioned_characters": len(mentioned_characters),
                 "usage_ratio": usage_ratio if character_names else 0
-            }
+            },
+            is_critical=False
         )
 
 
@@ -388,7 +395,7 @@ class QuestIntegrationAgent:
 
         return VerificationResult(
             agent_name="Quest Integration",
-            passed=score >= 0.7,
+            passed=score >= 0.7,  # Content agents require 0.7 (lenient)
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -396,7 +403,8 @@ class QuestIntegrationAgent:
                 "total_quests": len(quest_titles),
                 "integrated_quests": len(mentioned_quests),
                 "integration_ratio": integration_ratio if quest_titles else 0
-            }
+            },
+            is_critical=False
         )
 
 
@@ -472,7 +480,7 @@ class WorldStateCoherenceAgent:
 
         return VerificationResult(
             agent_name="World State Coherence",
-            passed=score >= 0.7,
+            passed=score >= 0.7,  # Content agents require 0.7 (lenient)
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -482,7 +490,8 @@ class WorldStateCoherenceAgent:
                 "mentioned_locations": len(mentioned_locations),
                 "mentioned_factions": len(mentioned_factions),
                 "usage_ratio": usage_ratio if total_elements > 0 else 0
-            }
+            },
+            is_critical=False
         )
 
 
@@ -558,7 +567,7 @@ class PacingAnalyzerAgent:
 
         return VerificationResult(
             agent_name="Pacing Analyzer",
-            passed=score >= 0.7,
+            passed=score >= 0.8,  # CRITICAL agent requires 0.8
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -568,7 +577,8 @@ class PacingAnalyzerAgent:
                 "requested_chapters": requested_chapters,
                 "chapters_per_act": act_chapter_counts,
                 "avg_chapters_per_act": sum(act_chapter_counts) / len(act_chapter_counts) if act_chapter_counts else 0
-            }
+            },
+            is_critical=True  # CRITICAL: Must pass for outline acceptance
         )
 
 
@@ -629,11 +639,12 @@ Respond with ONLY valid JSON."""
 
             return VerificationResult(
                 agent_name=agent_name,
-                passed=result_data.get("score", 0) >= 0.7,
+                passed=result_data.get("score", 0) >= 0.7,  # Narrative agents require 0.7 (lenient, subjective)
                 score=result_data.get("score", 0),
                 issues=result_data.get("issues", []),
                 suggestions=result_data.get("suggestions", []),
-                details={"analysis": result_data.get("analysis", "")}
+                details={"analysis": result_data.get("analysis", "")},
+                is_critical=False
             )
 
         except Exception as e:
@@ -643,7 +654,8 @@ Respond with ONLY valid JSON."""
                 score=0.0,
                 issues=[f"AI analysis failed: {str(e)}"],
                 suggestions=["Retry analysis or use manual review"],
-                details={"error": str(e)}
+                details={"error": str(e)},
+                is_critical=False
             )
 
 
@@ -773,7 +785,7 @@ class LengthValidatorAgent:
 
         return VerificationResult(
             agent_name="Length Validator",
-            passed=score >= 0.9,  # Pass if at or above minimum (allows slight excess)
+            passed=score >= 0.8,  # CRITICAL agent requires 0.8 (changed from 0.9 to match other critical agents)
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -781,7 +793,8 @@ class LengthValidatorAgent:
                 "total_chapters": total_chapters,
                 "requested_chapters": requested_chapters,
                 "difference": total_chapters - requested_chapters if requested_chapters > 0 else 0
-            }
+            },
+            is_critical=True  # CRITICAL: Must pass for outline acceptance
         )
 
 
@@ -853,7 +866,7 @@ class DuplicateDetectionAgent:
 
         return VerificationResult(
             agent_name="Duplicate Detection",
-            passed=score >= 0.8,
+            passed=score >= 0.8,  # Technical agents require 0.8
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -861,7 +874,8 @@ class DuplicateDetectionAgent:
                 "total_chapters": len(all_titles),
                 "unique_titles": len(set(all_titles)),
                 "high_overlap_pairs": len(high_overlap_pairs)
-            }
+            },
+            is_critical=False
         )
 
 
@@ -872,11 +886,48 @@ class DuplicateDetectionAgent:
 class ScoringAgent:
     """Provides overall quality score based on all verifications."""
 
+    # Default weights for different agent categories
+    # Higher weights = more important to overall score
+    DEFAULT_WEIGHTS = {
+        # Structural agents (30% total)
+        "Schema Validator": 0.12,
+        "Completeness": 0.12,
+        "Consistency": 0.06,
+
+        # Critical agents (30% total) - INCREASED from ~12% to reflect importance
+        "Length Validator": 0.15,  # INCREASED from 0.02 - chapter count is critical!
+        "Pacing Analyzer": 0.15,   # INCREASED from 0.10 - pacing is critical!
+
+        # Content quality agents (20% total)
+        "Character Continuity": 0.07,
+        "Quest Integration": 0.07,
+        "World State Coherence": 0.06,
+
+        # Narrative quality agents (AI-powered, 15% total)
+        "Plot Coherence": 0.06,
+        "Character Development": 0.05,
+        "Conflict & Resolution": 0.04,
+
+        # Technical/Meta agents (5% total)
+        "Duplicate Detection": 0.03,
+        "Theme Consistency": 0.01,
+        "Requirement Comparison": 0.01
+    }
+
     @staticmethod
     def calculate_overall_score(
-        verification_results: List[VerificationResult]
+        verification_results: List[VerificationResult],
+        custom_weights: Optional[Dict[str, float]] = None
     ) -> VerificationResult:
-        """Calculate weighted overall score."""
+        """Calculate weighted overall score.
+
+        Args:
+            verification_results: List of verification results from all agents
+            custom_weights: Optional custom weights dict (if None, uses DEFAULT_WEIGHTS)
+
+        Returns:
+            VerificationResult with overall score and quality tier
+        """
         if not verification_results:
             return VerificationResult(
                 agent_name="Overall Scoring",
@@ -884,24 +935,12 @@ class ScoringAgent:
                 score=0.0,
                 issues=["No verification results available"],
                 suggestions=[],
-                details={}
+                details={},
+                is_critical=False
             )
 
-        # Weight different agent categories
-        weights = {
-            "Schema Validator": 0.15,
-            "Completeness": 0.15,
-            "Consistency": 0.10,
-            "Character Continuity": 0.08,
-            "Quest Integration": 0.08,
-            "World State Coherence": 0.07,
-            "Pacing Analyzer": 0.10,
-            "Plot Coherence": 0.10,
-            "Character Development": 0.07,
-            "Conflict & Resolution": 0.05,
-            "Theme Consistency": 0.03,
-            "Length Validator": 0.02
-        }
+        # Use custom weights if provided, otherwise use defaults
+        weights = custom_weights or ScoringAgent.DEFAULT_WEIGHTS
 
         weighted_sum = 0.0
         total_weight = 0.0
@@ -934,6 +973,9 @@ class ScoringAgent:
         else:
             quality_tier = "Poor"
 
+        # Count critical agent failures
+        critical_failures = [r.agent_name for r in verification_results if r.is_critical and not r.passed]
+
         return VerificationResult(
             agent_name="Overall Scoring",
             passed=overall_score >= 0.7,
@@ -944,8 +986,11 @@ class ScoringAgent:
                 "quality_tier": quality_tier,
                 "total_agents": len(verification_results),
                 "passed_agents": sum(1 for r in verification_results if r.passed),
-                "failed_agents": sum(1 for r in verification_results if not r.passed)
-            }
+                "failed_agents": sum(1 for r in verification_results if not r.passed),
+                "critical_agents": sum(1 for r in verification_results if r.is_critical),
+                "failed_critical_agents": critical_failures
+            },
+            is_critical=False
         )
 
 
@@ -996,14 +1041,15 @@ class ComparisonAgent:
 
         return VerificationResult(
             agent_name="Requirement Comparison",
-            passed=score >= 0.7,
+            passed=score >= 0.7,  # Meta-analysis agents require 0.7
             score=score,
             issues=issues,
             suggestions=suggestions,
             details={
                 "detected_requirements": detected_requirements,
                 "user_prompt": user_prompt[:200]  # First 200 chars for reference
-            }
+            },
+            is_critical=False
         )
 
 
@@ -1116,7 +1162,8 @@ class OutlineVerificationOrchestrator:
                     score=0.0,
                     issues=[f"AI verification failed: {str(e)}"],
                     suggestions=["Running with structural and content verification only"],
-                    details={"error": str(e)}
+                    details={"error": str(e)},
+                    is_critical=False
                 ))
 
         # Run technical quality agents
