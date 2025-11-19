@@ -69,7 +69,7 @@ interface ProjectState {
   // Outline actions
   fetchOutlines: (projectId: string) => Promise<void>;
   createOutline: (data: OutlineCreate) => Promise<Outline>;
-  generateOutlineWithAI: (projectId: string, prompt: string) => Promise<Outline>;
+  generateOutlineWithAI: (projectId: string, prompt: string, numChapters?: number) => Promise<Outline>;
   deleteOutline: (id: string) => Promise<void>;
 
   // Utility
@@ -361,9 +361,9 @@ export const useProjectStore = create<ProjectState>((set) => ({
     }
   },
 
-  generateOutlineWithAI: async (projectId, prompt) => {
+  generateOutlineWithAI: async (projectId, prompt, numChapters) => {
     try {
-      const outline = await outlinesApi.generateWithAI(projectId, prompt);
+      const outline = await outlinesApi.generateWithAI(projectId, prompt, numChapters);
       set((state) => ({
         outlines: [...state.outlines, outline],
       }));
