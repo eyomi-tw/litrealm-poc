@@ -238,9 +238,10 @@ CURRENT OUTLINE:
 INSTRUCTIONS:
 1. Fix the issues identified above while preserving the core story
 2. Maintain the exact JSON structure
-3. Ensure approximately {state['requested_chapters']} chapters total
+3. CRITICAL: Ensure AT LEAST {state['requested_chapters']} chapters total (you may have {state['requested_chapters']} to {state['requested_chapters'] + 2} chapters, but NEVER fewer than {state['requested_chapters']})
 4. Incorporate project elements: characters, quests, world states
 5. Improve areas that scored poorly
+6. If the current outline has fewer than {state['requested_chapters']} chapters, you MUST add more chapters to meet the minimum requirement
 
 Respond with ONLY the refined outline in valid JSON format (no markdown, no explanations)."""
 
@@ -252,7 +253,7 @@ Respond with ONLY the refined outline in valid JSON format (no markdown, no expl
             result_text = self.llm_client.generate(
                 model_config=refinement_model,
                 prompt=refinement_prompt,
-                system_prompt="You are a book outline refinement expert. Respond ONLY with valid JSON."
+                system_prompt=f"You are a book outline refinement expert. Respond ONLY with valid JSON. CRITICAL: The refined outline MUST contain AT LEAST {state['requested_chapters']} chapters."
             )
 
             # Extract and parse JSON with robust error handling
@@ -381,11 +382,12 @@ CRITICAL: Use this EXACT structure with proper JSON syntax (no trailing commas):
 Note: Keep scenes array simple with just strings like ["Scene 1 description", "Scene 2 description"]
 
 IMPORTANT INSTRUCTIONS:
-1. The outline should contain approximately {requested_chapters} chapters total across all acts
-2. Respond with ONLY valid JSON
-3. Do not use markdown code blocks
-4. Ensure all JSON strings are properly escaped
-5. Incorporate the existing characters, weave in the quests, and use the world states"""
+1. The outline MUST contain AT LEAST {requested_chapters} chapters total across all acts (this is a hard requirement)
+2. You may include slightly more chapters ({requested_chapters} to {requested_chapters + 2}) if narratively necessary, but NOT fewer
+3. Respond with ONLY valid JSON
+4. Do not use markdown code blocks
+5. Ensure all JSON strings are properly escaped
+6. Incorporate the existing characters, weave in the quests, and use the world states"""
 
         # Get generation model configuration
         generation_model = self.model_config.get_model_config("generation")
@@ -394,7 +396,7 @@ IMPORTANT INSTRUCTIONS:
         result_text = self.llm_client.generate(
             model_config=generation_model,
             prompt=ai_prompt,
-            system_prompt="You are a JSON generator. You must respond ONLY with valid, parseable JSON."
+            system_prompt=f"You are a book outline generator. You must respond ONLY with valid, parseable JSON. CRITICAL: Generate AT LEAST {requested_chapters} chapters in the outline structure."
         )
 
         # Parse JSON with robust error handling
