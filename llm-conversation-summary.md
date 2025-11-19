@@ -238,6 +238,52 @@ Fixed two critical issues preventing proper outline generation:
 
 **Git Commit**: `0beb79e` - "Fix critical agent enforcement and JSON control character handling"
 
+**12. Refactored Chapter Count Validation: Separation of Concerns**
+Improved agent architecture by eliminating duplication and clarifying responsibilities:
+
+- **Problem**: Both PacingAnalyzer and LengthValidator checked total chapter count
+  - Duplicate "Insufficient chapters" errors in reports (same message twice)
+  - Mixed responsibilities (PacingAnalyzer doing both pacing AND quantity checks)
+  - Inconsistent thresholds (`>requested+3` vs `>requested+2`)
+  - Unclear which agent "owns" chapter count validation
+
+- **Solution** ([outline_verification.py:492-572](server/app/agents/outline_verification.py)):
+  - **LengthValidator**: Now the ONLY agent that checks total chapter count (QUANTITY)
+    - Single source of truth for "do we have enough chapters?"
+    - Enforced as critical agent (must pass for outline to be accepted)
+    - Clear ownership of chapter count requirements
+
+  - **PacingAnalyzer**: Refocused exclusively on PACING concerns (QUALITY)
+    - Removed duplicate chapter count check
+    - Enhanced act balance detection (empty acts, underdeveloped acts)
+    - New: Severe imbalance detection (3x ratio between largest/smallest act)
+    - Better suggestions (e.g., "Consider ~7 chapters per act for balanced pacing")
+    - Act count validation (2-7 acts recommended)
+
+**Key Changes**:
+```python
+# REMOVED from PacingAnalyzer:
+if total_chapters < requested_chapters:
+    score = 0.0  # DUPLICATE - LengthValidator already does this!
+
+# ADDED to PacingAnalyzer:
+if max_chapters / min_chapters > 3:
+    issues.append("Severe chapter imbalance...")  # NEW pacing-specific check
+```
+
+**Benefits**:
+1. **No Duplicate Errors**: Reports now show unique, actionable issues
+2. **Clear Responsibilities**: Length = quantity, Pacing = quality/distribution
+3. **Better Feedback**: Pacing issues are more specific (act imbalance, empty acts)
+4. **Easier Maintenance**: Chapter count logic lives in exactly one place
+5. **Cleaner Critical Agent Logic**: Only LengthValidator fails for insufficient chapters
+
+**Example Improvement**:
+- **Before**: Two identical "Insufficient chapters: got 15, minimum required is 20"
+- **After**: "Insufficient chapters: got 15, minimum 20" (Length) + "Severe imbalance: Act 1 has 12 chapters, Act 3 has 3" (Pacing)
+
+**Git Commit**: `410507c` - "Refactor chapter count validation: separate pacing from length concerns"
+
 ---
 
 ## Previous Session: Chapter Completion Feature
