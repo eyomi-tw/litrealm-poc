@@ -208,6 +208,36 @@ Fixed critical bug where user-specified chapter count was ignored during AI outl
 
 **Git Commit**: `63bd734` - "Fix chapter count parameter not being passed to AI outline generation"
 
+**11. Critical Agent Enforcement and Control Character Handling**
+Fixed two critical issues preventing proper outline generation:
+
+- **Issue 1 - Premature Refinement Stopping**:
+  - **Problem**: Outline with 15/20 chapters got 80% overall score and stopped refining
+  - **Root Cause**: Refinement loop only checked overall score, ignored critical agent failures
+  - **Example**: Length Validator failed (0.0 score) but overall average was 80% due to other passing agents
+
+- **Issue 2 - AI Agent JSON Parse Errors**:
+  - **Problem**: "Invalid control character at line 12 column 358" errors from narrative quality agents
+  - **Root Cause**: Unescaped newlines/tabs in JSON string values from LLM responses
+
+- **Fixes** ([outline_refinement_graph.py:165-194](server/app/agents/outline_refinement_graph.py)):
+  - **Critical Agents List**: Length Validator and Pacing Analyzer are now mandatory
+  - **Enforcement**: Refinement continues if ANY critical agent fails, regardless of overall score
+  - **Logging**: Clear messages showing which critical agents failed
+  - **Logic**: Check critical agents BEFORE checking overall score threshold
+
+- **Fixes** ([json_parser.py:99-143](server/app/agents/json_parser.py)):
+  - **Control Character Escaping**: Properly escape `\n`, `\r`, `\t` within JSON string values
+  - **String Protection**: Extract strings, clean structural JSON, restore strings
+  - **Comprehensive**: Handles all control characters (`\x00-\x1F`) in both strings and structure
+
+**Impact**:
+- Outlines will now iterate until chapter count requirements are met (critical agents pass)
+- AI narrative agents can successfully parse responses with newlines in analysis text
+- Example: 15/20 chapters will now trigger Iteration 2, 3 until 20+ chapters achieved
+
+**Git Commit**: `0beb79e` - "Fix critical agent enforcement and JSON control character handling"
+
 ---
 
 ## Previous Session: Chapter Completion Feature
