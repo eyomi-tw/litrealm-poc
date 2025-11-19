@@ -103,12 +103,38 @@ def _aggressive_json_cleaning(json_str: str) -> str:
     json_str = json_str.replace('"', '"').replace('"', '"')
     json_str = json_str.replace(''', "'").replace(''', "'")
 
-    # Fix escaped quotes that might be causing issues
-    # This is risky but sometimes necessary
-    json_str = json_str.replace('\\"', '"')
+    # Fix control characters in string values by escaping them
+    # This handles newlines, tabs, carriage returns within JSON strings
+    def escape_control_chars(match):
+        """Escape control characters within JSON string values."""
+        string_content = match.group(1)
+        # Escape common control characters
+        string_content = string_content.replace('\n', '\\n')
+        string_content = string_content.replace('\r', '\\r')
+        string_content = string_content.replace('\t', '\\t')
+        return f'"{string_content}"'
 
-    # Remove any control characters except newlines and tabs
-    json_str = re.sub(r'[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]', '', json_str)
+    # Match strings and escape control chars within them
+    # This regex captures content between quotes (handles escaped quotes)
+    json_str = re.sub(r'"((?:[^"\\]|\\.)*)(")', lambda m: escape_control_chars(m) if m.group(0).count('\n') > 0 or m.group(0).count('\r') > 0 or m.group(0).count('\t') > 0 else m.group(0), json_str)
+
+    # Remove any remaining control characters that aren't in strings (structural JSON)
+    # Be more aggressive - remove ALL control characters including \n and \t from non-string areas
+    # First, temporarily replace string content to protect it
+    strings = []
+    def store_string(match):
+        strings.append(match.group(0))
+        return f'__STRING_{len(strings)-1}__'
+
+    # Store all strings
+    json_str = re.sub(r'"(?:[^"\\]|\\.)*"', store_string, json_str)
+
+    # Remove control characters from non-string parts
+    json_str = re.sub(r'[\x00-\x1F\x7F]', '', json_str)
+
+    # Restore strings
+    for i, string_val in enumerate(strings):
+        json_str = json_str.replace(f'__STRING_{i}__', string_val)
 
     # Try to fix missing quotes on keys (very common LLM error)
     # Match: word: (without quotes) and replace with "word":

@@ -162,8 +162,25 @@ class OutlineRefinementGraph:
             state["iteration_history"] = []
         state["iteration_history"].append(iteration_record)
 
+        # Check if critical agents passed (Length Validator and Pacing Analyzer are mandatory)
+        critical_agents = ["Length Validator", "Pacing Analyzer"]
+        failed_critical_agents = []
+
+        for result in state["verification_results"]["individual_results"]:
+            if result["agent_name"] in critical_agents and not result["passed"]:
+                failed_critical_agents.append(result["agent_name"])
+
         # Determine if refinement is needed
-        if overall_score >= self.target_score:
+        if failed_critical_agents:
+            # Critical agents failed - must refine regardless of overall score
+            if iteration >= max_iterations:
+                print(f"⚠ Max iterations reached ({max_iterations}). Critical agents still failing: {', '.join(failed_critical_agents)}")
+                state["should_refine"] = False
+            else:
+                print(f"✗ Critical agents failed: {', '.join(failed_critical_agents)}. Refining... (Score: {overall_score:.2%})")
+                state["should_refine"] = True
+                state["refinement_prompt"] = self._generate_refinement_prompt(state)
+        elif overall_score >= self.target_score:
             print(f"✓ Quality target achieved: {overall_score:.2%} >= {self.target_score:.2%}")
             state["should_refine"] = False
         elif iteration >= max_iterations:
@@ -172,8 +189,6 @@ class OutlineRefinementGraph:
         else:
             print(f"→ Quality below target ({overall_score:.2%} < {self.target_score:.2%}). Refining...")
             state["should_refine"] = True
-
-            # Generate refinement prompt
             state["refinement_prompt"] = self._generate_refinement_prompt(state)
 
         return state
