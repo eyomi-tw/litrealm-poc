@@ -106,7 +106,7 @@ export const chaptersApi = {
     return response.data;
   },
 
-  update: async (id: string, data: ChapterUpdate): Promise<Chapter> => {
+  update: async (id: string, data: ChapterUpdate): Promise<Chapter & { validation?: any }> => {
     const response = await api.put(`/chapters/${id}`, data);
     return response.data;
   },
@@ -115,7 +115,12 @@ export const chaptersApi = {
     await api.delete(`/chapters/${id}`);
   },
 
-  generateContent: async (chapterId: string, projectId: string, targetWordCount: number = 450): Promise<Chapter> => {
+  deleteAllByProject: async (projectId: string): Promise<{ message: string; deleted_count: number }> => {
+    const response = await api.delete(`/chapters/project/${projectId}/all`);
+    return response.data;
+  },
+
+  generateContent: async (chapterId: string, projectId: string, targetWordCount: number = 2500): Promise<Chapter> => {
     const response = await api.post(`/chapters/${chapterId}/generate-content`, null, {
       params: { project_id: projectId, target_word_count: targetWordCount },
     });
@@ -127,8 +132,39 @@ export const chaptersApi = {
     return response.data;
   },
 
-  completeChapter: async (chapterId: string): Promise<{ message: string; snapshot_id: string; snapshot_type: string; characters_captured: number; quests_captured: number }> => {
+  completeChapter: async (chapterId: string): Promise<{ message: string; snapshot_id: string; snapshot_type: string; characters_captured: number; quests_captured: number; characters_updated?: number; quests_updated?: number }> => {
     const response = await api.post(`/chapters/${chapterId}/complete`);
+    return response.data;
+  },
+
+  verifyChapter: async (chapterId: string, targetWordCount?: number): Promise<any> => {
+    const params = targetWordCount ? { target_word_count: targetWordCount } : {};
+    const response = await api.post(`/chapters/${chapterId}/verify`, null, { params });
+    return response.data;
+  },
+
+  generateAllEmptyChapters: async (
+    projectId: string,
+    minTotalWords: number = 40000,
+    targetWordCountPerChapter?: number
+  ): Promise<{
+    message: string;
+    chapters_processed: number;
+    chapters_failed: number;
+    total_chapters: number;
+    results: Array<{
+      chapter_id: string;
+      chapter_title: string;
+      status: string;
+      word_count?: number;
+      error?: string;
+    }>;
+  }> => {
+    const params = new URLSearchParams({ min_total_words: minTotalWords.toString() });
+    if (targetWordCountPerChapter) {
+      params.append('target_word_count_per_chapter', targetWordCountPerChapter.toString());
+    }
+    const response = await api.post(`/chapters/project/${projectId}/generate-all-empty?${params.toString()}`);
     return response.data;
   },
 };

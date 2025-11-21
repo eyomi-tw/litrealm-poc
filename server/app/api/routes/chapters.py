@@ -2,9 +2,12 @@
 
 from typing import List, Dict
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
+import asyncio
+import json
 
 from app.db.base import get_db
 from app.models.user import User
@@ -16,7 +19,7 @@ from app.models.world_state import WorldState
 from app.models.chapter_snapshot import ChapterSnapshot, SnapshotType
 from app.models.outline import Outline
 from app.schemas.chapter import ChapterCreate, ChapterUpdate, ChapterResponse
-from app.utils.auth import get_current_active_user
+from app.utils.auth import get_current_active_user, get_current_user_from_query
 from app.cache.utils import (
     get_chapter_cache,
     set_chapter_cache,
@@ -199,15 +202,22 @@ async def get_chapter(
     return chapter
 
 
-@router.put("/{chapter_id}", response_model=ChapterResponse)
+@router.put("/{chapter_id}")
 async def update_chapter(
     chapter_id: str,
     chapter_data: ChapterUpdate,
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db)
-) -> Chapter:
+) -> Dict:
     """
-    Update a chapter.
+    Update a chapter with quick validation checks.
+
+    Performs fast, rule-based validation on save to catch obvious issues like:
+    - Anachronisms (modern terms in fantasy settings)
+    - Real-world locations in fictional worlds
+    - Genre inconsistencies
+
+    For comprehensive AI-powered validation, use the /verify endpoint.
 
     Args:
         chapter_id: Chapter ID
@@ -216,7 +226,7 @@ async def update_chapter(
         db: Database session
 
     Returns:
-        Updated chapter object
+        Dict with updated chapter and validation warnings
 
     Raises:
         HTTPException: If chapter not found or user doesn't have access
@@ -232,7 +242,18 @@ async def update_chapter(
             detail="Chapter not found"
         )
 
-    # Verify project access
+    # Verify project access and get project for genre
+    project_result = await db.execute(
+        select(Project).where(Project.id == chapter.project_id)
+    )
+    project = project_result.scalar_one_or_none()
+
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found"
+        )
+
     await verify_project_access(chapter.project_id, current_user, db)
 
     # Update only provided fields
@@ -240,13 +261,42 @@ async def update_chapter(
     for field, value in update_data.items():
         setattr(chapter, field, value)
 
+    # Run quick validation if content was updated
+    validation_result = None
+    if 'content' in update_data and chapter.content:
+        from app.utils.quick_validation import QuickValidator
+        validator = QuickValidator(genre=project.genre)
+        validation_result = validator.validate(
+            content=chapter.content,
+            title=chapter.title
+        )
+
     await db.commit()
     await db.refresh(chapter)
 
     # Update cache
     set_chapter_cache(chapter_id, serialize_model(chapter))
 
-    return chapter
+    # Return chapter with validation warnings
+    response = {
+        "id": chapter.id,
+        "project_id": chapter.project_id,
+        "title": chapter.title,
+        "content": chapter.content,
+        "order": chapter.order,
+        "summary": chapter.summary,
+        "word_count": chapter.word_count,
+        "outline_id": chapter.outline_id,
+        "act_number": chapter.act_number,
+        "outline_chapter_number": chapter.outline_chapter_number,
+        "created_at": chapter.created_at.isoformat() if chapter.created_at else None,
+        "updated_at": chapter.updated_at.isoformat() if chapter.updated_at else None,
+    }
+
+    if validation_result:
+        response["validation"] = validation_result
+
+    return response
 
 
 @router.delete("/{chapter_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -290,11 +340,55 @@ async def delete_chapter(
     delete_chapter_cache(chapter_id, project_id)
 
 
+@router.delete("/project/{project_id}/all", status_code=status.HTTP_200_OK)
+async def delete_all_chapters(
+    project_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db)
+) -> Dict:
+    """
+    Delete all chapters for a project.
+
+    Args:
+        project_id: Project ID
+        current_user: Current authenticated user
+        db: Database session
+
+    Returns:
+        Dictionary with deletion count
+
+    Raises:
+        HTTPException: If project not found or user doesn't have access
+    """
+    # Verify project access
+    await verify_project_access(project_id, current_user, db)
+
+    # Get all chapters for the project
+    result = await db.execute(
+        select(Chapter).where(Chapter.project_id == project_id)
+    )
+    chapters = result.scalars().all()
+
+    chapter_count = len(chapters)
+
+    # Delete all chapters
+    for chapter in chapters:
+        delete_chapter_cache(str(chapter.id), project_id)
+        await db.delete(chapter)
+
+    await db.commit()
+
+    return {
+        "message": f"Successfully deleted {chapter_count} chapters",
+        "deleted_count": chapter_count
+    }
+
+
 @router.post("/{chapter_id}/generate-content", response_model=ChapterResponse)
 async def generate_chapter_content(
     chapter_id: str,
     project_id: str,
-    target_word_count: int = 450,
+    target_word_count: int = 2500,  # Updated default: 2500 words per chapter (40K / 16 chapters = 2500)
     current_user: User = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db)
 ) -> Chapter:
@@ -308,9 +402,12 @@ async def generate_chapter_content(
     - Active quests and progression
     - World states and lore
 
+    **Word Count**: Default target is 2,500 words per chapter. For a 16-chapter book, this yields 40,000 total words.
+
     Args:
         chapter_id: Chapter ID to generate content for
         project_id: Project ID for context
+        target_word_count: Target word count for chapter (default: 2500)
         current_user: Current authenticated user
         db: Database session
 
@@ -605,12 +702,14 @@ Write the full content for the chapter "{chapter.title}" based on the summary pr
 3. Develop characters authentically based on their established personalities and stats
 4. Progress any relevant quests naturally
 5. Use the world setting and locations appropriately
-6. Write approximately {target_word_count} words
+6. **CRITICAL: Write EXACTLY {target_word_count} words** (minimum {int(target_word_count * 0.9)} words, maximum {int(target_word_count * 1.1)} words)
 7. Include dialogue, action, and description
 8. Ensure the chapter flows well and ends with a natural conclusion or cliffhanger{outline_instruction}
 
 # Chapter Summary to Base Content On:
 {chapter.summary}
+
+**IMPORTANT**: This chapter must contain at least {int(target_word_count * 0.9)} words. The target is {target_word_count} words. Write a complete, well-developed chapter that meets this requirement.
 
 Please write the chapter content now:"""
 
@@ -773,41 +872,107 @@ async def complete_chapter(
     )
     quests = quests_result.scalars().all()
 
-    # Capture character states at END
-    character_states = []
-    for char in characters:
-        character_states.append({
-            "character_id": char.id,
-            "name": char.name,
-            "level": char.level,
-            "class_name": char.class_name,
-            "stats": char.stats,
-            "skills": char.skills or [],
-            "inventory": char.inventory or [],
-            "personality_traits": char.personality_traits,
-            "notes": f"State at end of chapter: {chapter.title}"
-        })
+    # Get project for genre context
+    project_result = await db.execute(
+        select(Project).where(Project.id == chapter.project_id)
+    )
+    project = project_result.scalar_one()
 
-    # Capture quest states at END
+    # Get START snapshot to see initial states
+    start_snapshot_result = await db.execute(
+        select(ChapterSnapshot)
+        .where(ChapterSnapshot.chapter_id == chapter_id)
+        .where(ChapterSnapshot.snapshot_type == SnapshotType.START)
+    )
+    start_snapshot = start_snapshot_result.scalar_one_or_none()
+
+    # Use AI to analyze chapter content and derive progression
+    character_states = []
     quest_states = []
-    for quest in quests:
-        quest_states.append({
-            "quest_id": quest.id,
-            "quest_title": quest.title,
-            "status": quest.status.value if hasattr(quest.status, 'value') else quest.status,
-            "objectives": quest.objectives or [],
-            "notes": ""
-        })
+    analysis_notes = ""
+
+    if chapter.content and start_snapshot:
+        try:
+            # Import the progression analyzer
+            from app.agents.character_progression_analyzer import CharacterProgressionAnalyzer
+
+            analyzer = CharacterProgressionAnalyzer()
+
+            # Analyze chapter for progression
+            progression_result = analyzer.analyze_chapter(
+                chapter_content=chapter.content,
+                chapter_title=chapter.title,
+                start_character_states=start_snapshot.character_states,
+                start_quest_states=start_snapshot.quest_states,
+                genre=project.genre
+            )
+
+            # Use AI-derived states
+            character_states = progression_result.get("character_states", [])
+            quest_states = progression_result.get("quest_states", [])
+            analysis_notes = progression_result.get("analysis_notes", "AI progression analysis completed")
+
+        except Exception as e:
+            print(f"Error in AI progression analysis: {e}")
+            # Fallback: use current database states
+            analysis_notes = f"AI analysis failed, using current states: {str(e)}"
+            for char in characters:
+                character_states.append({
+                    "character_id": char.id,
+                    "name": char.name,
+                    "level": char.level,
+                    "class_name": char.class_name,
+                    "stats": char.stats,
+                    "skills": char.skills or [],
+                    "inventory": char.inventory or [],
+                    "personality_traits": char.personality_traits,
+                    "notes": f"State at end of chapter: {chapter.title} (fallback)"
+                })
+
+            for quest in quests:
+                quest_states.append({
+                    "quest_id": quest.id,
+                    "quest_title": quest.title,
+                    "status": quest.status.value if hasattr(quest.status, 'value') else quest.status,
+                    "objectives": quest.objectives or [],
+                    "notes": ""
+                })
+    else:
+        # No content or no START snapshot - use current states
+        analysis_notes = "No chapter content or START snapshot - using current states"
+        for char in characters:
+            character_states.append({
+                "character_id": char.id,
+                "name": char.name,
+                "level": char.level,
+                "class_name": char.class_name,
+                "stats": char.stats,
+                "skills": char.skills or [],
+                "inventory": char.inventory or [],
+                "personality_traits": char.personality_traits,
+                "notes": f"State at end of chapter: {chapter.title}"
+            })
+
+        for quest in quests:
+            quest_states.append({
+                "quest_id": quest.id,
+                "quest_title": quest.title,
+                "status": quest.status.value if hasattr(quest.status, 'value') else quest.status,
+                "objectives": quest.objectives or [],
+                "notes": ""
+            })
 
     # Create or update END snapshot
+    snapshot_notes = f"{analysis_notes}" if analysis_notes else "Chapter completed - final state captured"
+
     if existing_end_snapshot:
         # Update existing END snapshot
         existing_end_snapshot.character_states = character_states
         existing_end_snapshot.quest_states = quest_states
         existing_end_snapshot.world_state_refs = []
-        existing_end_snapshot.notes = f"Chapter re-completed - final state updated"
+        existing_end_snapshot.notes = f"Chapter re-completed - {snapshot_notes}"
         end_snapshot = existing_end_snapshot
-        message = "Chapter END snapshot updated"
+        message = "Chapter END snapshot updated (AI-analyzed progression)"
     else:
         # Create new END snapshot
         end_snapshot = ChapterSnapshot(
@@ -816,20 +981,66 @@ async def complete_chapter(
             character_states=character_states,
             quest_states=quest_states,
             world_state_refs=[],
-            notes=f"Chapter completed - final state captured"
+            notes=snapshot_notes
         )
         db.add(end_snapshot)
-        message = "Chapter marked as complete"
+        message = "Chapter marked as complete (AI-analyzed progression)"
 
     await db.commit()
     await db.refresh(end_snapshot)
 
+    # Update the actual character records with the END snapshot states
+    # This propagates character progression to subsequent chapters
+    characters_updated = 0
+    for char_state in character_states:
+        char_id = char_state.get("character_id")
+        if char_id:
+            # Get the character from the database
+            char_result = await db.execute(
+                select(Character).where(Character.id == char_id)
+            )
+            character = char_result.scalar_one_or_none()
+
+            if character:
+                # Update character with END snapshot state
+                character.level = char_state.get("level", character.level)
+                character.class_name = char_state.get("class_name", character.class_name)
+                character.stats = char_state.get("stats", character.stats)
+                character.skills = char_state.get("skills", character.skills)
+                character.inventory = char_state.get("inventory", character.inventory)
+                character.personality_traits = char_state.get("personality_traits", character.personality_traits)
+                characters_updated += 1
+
+    # Update quest states as well
+    quests_updated = 0
+    for quest_state in quest_states:
+        quest_id = quest_state.get("quest_id")
+        if quest_id:
+            quest_result = await db.execute(
+                select(Quest).where(Quest.id == quest_id)
+            )
+            quest = quest_result.scalar_one_or_none()
+
+            if quest:
+                # Update quest status and objectives
+                quest_status = quest_state.get("status")
+                if quest_status:
+                    quest.status = quest_status
+                quest_objectives = quest_state.get("objectives")
+                if quest_objectives is not None:
+                    quest.objectives = quest_objectives
+                quests_updated += 1
+
+    await db.commit()
+
     return {
-        "message": message,
+        "message": f"{message}. Updated {characters_updated} characters and {quests_updated} quests.",
         "snapshot_id": end_snapshot.id,
         "snapshot_type": "END",
         "characters_captured": len(character_states),
-        "quests_captured": len(quest_states)
+        "quests_captured": len(quest_states),
+        "characters_updated": characters_updated,
+        "quests_updated": quests_updated
     }
 
 
@@ -987,7 +1198,11 @@ async def verify_chapter(
             }
             for quest in quests
         ],
-        "outline": outline.content if outline else None
+        "outline": {
+            "title": outline.title,
+            "description": outline.description,
+            "structure": outline.structure
+        } if outline else None
     }
 
     if previous_chapter:
@@ -1006,3 +1221,679 @@ async def verify_chapter(
     )
 
     return verification_results
+
+
+@router.post("/project/{project_id}/generate-all-empty", status_code=status.HTTP_200_OK)
+async def generate_all_empty_chapters(
+    project_id: str,
+    min_total_words: int = 40000,
+    target_word_count_per_chapter: int = None,
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Generate content for ALL empty chapters in a project, ensuring the book reaches minimum 40K words.
+
+    This endpoint:
+    1. Calculates how many words are needed to reach 40K minimum
+    2. Distributes those words evenly across empty chapters
+    3. Generates content for each empty chapter sequentially
+    4. Verifies the book meets the 40K minimum after generation
+
+    **Use Case**: When you want to complete your entire book and ensure it meets publishing standards (40K minimum).
+
+    Args:
+        project_id: Project ID
+        min_total_words: Minimum total words for book (default: 40,000)
+        target_word_count_per_chapter: Optional fixed word count per chapter (overrides calculation)
+        current_user: Current authenticated user
+        db: Database session
+
+    Returns:
+        Summary of generation results with total words, chapters generated, and validation status
+    """
+    import asyncio
+
+    # Verify project access
+    project = await verify_project_access(project_id, current_user, db)
+
+    # Get all chapters for the project
+    result = await db.execute(
+        select(Chapter)
+        .where(Chapter.project_id == project_id)
+        .order_by(Chapter.order)
+    )
+    all_chapters = result.scalars().all()
+
+    if not all_chapters:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No chapters found for this project. Create chapters first."
+        )
+
+    # Identify empty chapters
+    empty_chapters = []
+    current_total_words = 0
+
+    for chapter in all_chapters:
+        content = chapter.content
+        if not content or not content.strip():
+            empty_chapters.append(chapter)
+        else:
+            current_total_words += len(content.split())
+
+    if not empty_chapters:
+        return {
+            "message": "No empty chapters to generate",
+            "total_words": current_total_words,
+            "empty_chapters": 0,
+            "generated_chapters": 0,
+            "meets_minimum": current_total_words >= min_total_words
+        }
+
+    # Calculate words needed to reach minimum
+    words_needed = max(0, min_total_words - current_total_words)
+
+    # Calculate target words per empty chapter
+    if target_word_count_per_chapter:
+        # Use fixed target if specified
+        words_per_chapter = target_word_count_per_chapter
+    else:
+        # Calculate distribution to meet minimum
+        if words_needed > 0:
+            # Distribute words needed across empty chapters
+            # Add 10% buffer to account for AI variance (may generate slightly less than requested)
+            words_per_chapter = int((words_needed / len(empty_chapters)) * 1.1)
+            # Ensure minimum of 500 words per chapter (very short chapter)
+            words_per_chapter = max(500, words_per_chapter)
+        else:
+            # Already meet minimum, use standard chapter length
+            words_per_chapter = 2500
+
+    # Generate content for each empty chapter
+    generated_count = 0
+    failed_chapters = []
+    generated_words = 0
+
+    for chapter in empty_chapters:
+        try:
+            # Generate content using the single chapter endpoint logic
+            # We'll reuse the same logic but inline here for bulk processing
+
+            if not chapter.summary:
+                failed_chapters.append({
+                    "chapter_id": chapter.id,
+                    "chapter_title": chapter.title,
+                    "reason": "No summary - skipped"
+                })
+                continue
+
+            # Get project context (characters, quests, world states, outline)
+            characters_result = await db.execute(
+                select(Character).where(Character.project_id == project_id)
+            )
+            characters = characters_result.scalars().all()
+
+            quests_result = await db.execute(
+                select(Quest).where(Quest.project_id == project_id)
+            )
+            quests = quests_result.scalars().all()
+
+            world_states_result = await db.execute(
+                select(WorldState).where(WorldState.project_id == project_id)
+            )
+            world_states = world_states_result.scalars().all()
+
+            outline = None
+            if chapter.outline_id:
+                outline_result = await db.execute(
+                    select(Outline).where(Outline.id == chapter.outline_id)
+                )
+                outline = outline_result.scalar_one_or_none()
+
+            # Create START snapshot (capture current state before generation)
+            character_states = [
+                {
+                    "character_id": char.id,
+                    "name": char.name,
+                    "level": char.level,
+                    "class_name": char.class_name,
+                    "stats": char.stats,
+                    "skills": char.skills,
+                    "inventory": char.inventory,
+                    "personality_traits": char.personality_traits
+                }
+                for char in characters
+            ]
+
+            quest_states = [
+                {
+                    "quest_id": quest.id,
+                    "title": quest.title,
+                    "status": quest.status,
+                    "objectives": quest.objectives
+                }
+                for quest in quests
+            ]
+
+            world_state_refs = [
+                {
+                    "world_state_id": ws.id,
+                    "name": ws.name
+                }
+                for ws in world_states
+            ]
+
+            # Check if START snapshot already exists
+            existing_start = await db.execute(
+                select(ChapterSnapshot).where(
+                    ChapterSnapshot.chapter_id == chapter.id,
+                    ChapterSnapshot.snapshot_type == SnapshotType.START
+                )
+            )
+            start_snapshot = existing_start.scalar_one_or_none()
+
+            if not start_snapshot:
+                # Create new START snapshot
+                start_snapshot = ChapterSnapshot(
+                    chapter_id=chapter.id,
+                    snapshot_type=SnapshotType.START,
+                    character_states=character_states,
+                    quest_states=quest_states,
+                    world_state_refs=world_state_refs,
+                    notes="Snapshot before AI content generation (bulk)"
+                )
+                db.add(start_snapshot)
+                await db.commit()
+                await db.refresh(start_snapshot)
+
+            # Build context
+            previous_chapters = [ch for ch in all_chapters if ch.order < chapter.order]
+
+            context_parts = [
+                f"# Project: {project.title}",
+                f"Genre: {project.genre}",
+                f"Description: {project.description}",
+                "",
+                f"# Current Chapter: {chapter.title}",
+                f"Chapter Number: {chapter.order + 1}",
+                f"Summary: {chapter.summary}",
+                ""
+            ]
+
+            # Add previous chapters for continuity
+            if previous_chapters:
+                context_parts.append("# Previous Chapters (for continuity):")
+                for prev_ch in previous_chapters[-2:]:  # Last 2 chapters
+                    context_parts.append(f"\n## {prev_ch.title}")
+                    if prev_ch.content and len(prev_ch.content) > 150:
+                        context_parts.append(f"Excerpt: {prev_ch.content[:150]}...")
+                context_parts.append("")
+
+            # Add characters
+            if characters:
+                context_parts.append("# Characters:")
+                for char in characters[:5]:  # Limit to 5 main characters
+                    context_parts.append(f"• {char.name} (Level {char.level} {char.class_name})")
+                context_parts.append("")
+
+            # Add active quests
+            if quests:
+                context_parts.append("# Active Quests:")
+                for quest in quests[:3]:  # Limit to 3 quests
+                    if quest.status in ['not_started', 'in_progress']:
+                        context_parts.append(f"• {quest.title} ({quest.status})")
+                context_parts.append("")
+
+            context = "\n".join(context_parts)
+
+            # Create AI prompt
+            prompt = f"""You are a creative writing assistant for a {project.genre} story.
+
+{context}
+
+# Task:
+Write the full content for the chapter "{chapter.title}" based on the summary provided.
+
+# Requirements:
+1. Write in a narrative style appropriate for {project.genre}
+2. Maintain continuity with previous chapters
+3. Include dialogue, action, and description
+4. **CRITICAL: Write EXACTLY {words_per_chapter} words** (minimum {int(words_per_chapter * 0.9)} words)
+
+# Chapter Summary:
+{chapter.summary}
+
+**IMPORTANT**: This chapter must contain at least {int(words_per_chapter * 0.9)} words. The target is {words_per_chapter} words.
+
+Please write the chapter content now:"""
+
+            # Generate content using AI
+            story_agent = StoryAgent()
+            result = await story_agent.ainvoke(prompt, context={})
+
+            # Update chapter with generated content
+            chapter.content = result["response"]
+            chapter.word_count = len(result["response"].split())
+            generated_words += chapter.word_count
+
+            await db.commit()
+            await db.refresh(chapter)
+
+            generated_count += 1
+
+            # Update cache
+            set_chapter_cache(chapter.id, serialize_model(chapter))
+
+        except Exception as e:
+            failed_chapters.append({
+                "chapter_id": chapter.id,
+                "chapter_title": chapter.title,
+                "reason": f"Generation failed: {str(e)}"
+            })
+            continue
+
+    # Calculate final total
+    final_total_words = current_total_words + generated_words
+
+    # Run project verification to check 40K minimum
+    from app.agents.project_verification import ProjectVerificationOrchestrator
+
+    verification_orchestrator = ProjectVerificationOrchestrator()
+    verification_results = verification_orchestrator.verify_project(
+        project_data={
+            "id": project.id,
+            "title": project.title,
+            "chapters": [
+                {
+                    "id": ch.id,
+                    "title": ch.title,
+                    "content": ch.content,
+                    "order": ch.order,
+                    "word_count": ch.word_count
+                }
+                for ch in all_chapters
+            ]
+        },
+        min_total_words=min_total_words
+    )
+
+    # Determine success message based on results
+    meets_minimum = final_total_words >= min_total_words
+    if meets_minimum:
+        message = f"Successfully generated content for {generated_count}/{len(empty_chapters)} chapters. Book now has {final_total_words:,} words (meets {min_total_words:,} minimum)."
+    else:
+        shortage = min_total_words - final_total_words
+        message = f"Generated {generated_count}/{len(empty_chapters)} chapters ({generated_words:,} words), but book is still {shortage:,} words short of {min_total_words:,} minimum. Consider expanding existing chapters or adding more content."
+
+    return {
+        "message": message,
+        "initial_total_words": current_total_words,
+        "generated_words": generated_words,
+        "final_total_words": final_total_words,
+        "min_total_words": min_total_words,
+        "meets_minimum": meets_minimum,
+        "target_words_per_chapter": words_per_chapter,
+        "empty_chapters_found": len(empty_chapters),
+        "chapters_generated": generated_count,
+        "failed_chapters": failed_chapters,
+        "verification": verification_results
+    }
+
+
+@router.get("/project/{project_id}/generate-all-empty-stream")
+async def generate_all_empty_chapters_stream(
+    project_id: str,
+    min_total_words: int = 40000,
+    target_word_count_per_chapter: int = None,
+    current_user: User = Depends(get_current_user_from_query),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Stream chapter generation progress using Server-Sent Events (SSE).
+
+    This endpoint generates content for all empty chapters and sends real-time updates
+    as each chapter is completed. Perfect for showing progress in the UI.
+
+    Event types:
+    - "start": Initial event with total chapters to generate
+    - "progress": Sent after each chapter is generated
+    - "complete": Final event with summary
+    - "error": Sent if generation fails
+
+    Example usage in frontend:
+    ```javascript
+    const eventSource = new EventSource('/api/chapters/project/{id}/generate-all-empty-stream?min_total_words=40000');
+    eventSource.addEventListener('progress', (e) => {
+        const data = JSON.parse(e.data);
+        console.log(`Generated chapter ${data.current}/${data.total}`);
+    });
+    ```
+    """
+
+    async def event_generator():
+        """Generate SSE events for chapter generation progress."""
+        try:
+            # Verify project access
+            project = await verify_project_access(project_id, current_user, db)
+
+            # Get all chapters
+            result = await db.execute(
+                select(Chapter)
+                .where(Chapter.project_id == project_id)
+                .order_by(Chapter.order)
+            )
+            all_chapters = result.scalars().all()
+
+            if not all_chapters:
+                yield f"event: error\ndata: {json.dumps({'error': 'No chapters found'})}\n\n"
+                return
+
+            # Identify empty chapters (matching frontend logic: < 100 characters)
+            empty_chapters = []
+            current_total_words = 0
+
+            for chapter in all_chapters:
+                content = chapter.content
+                if not content or len(content.strip()) < 100:
+                    # Chapter is considered empty if no content or less than 100 characters
+                    empty_chapters.append(chapter)
+                else:
+                    from app.utils.text import count_words
+                    current_total_words += count_words(content)
+
+            if not empty_chapters:
+                yield f"event: complete\ndata: {json.dumps({'generated_count': 0, 'total': 0, 'failed_count': 0, 'initial_words': current_total_words, 'generated_words': 0, 'final_total_words': current_total_words, 'min_total_words': min_total_words, 'meets_minimum': current_total_words >= min_total_words, 'failed_chapters': [], 'message': 'No empty chapters to generate'})}\n\n"
+                return
+
+            # Calculate words per chapter
+            words_needed = max(0, min_total_words - current_total_words)
+
+            if target_word_count_per_chapter:
+                words_per_chapter = target_word_count_per_chapter
+            else:
+                if words_needed > 0:
+                    words_per_chapter = int((words_needed / len(empty_chapters)) * 1.1)
+                    words_per_chapter = max(500, words_per_chapter)
+                else:
+                    words_per_chapter = 2500
+
+            # Send start event
+            yield f"event: start\ndata: {json.dumps({'total_chapters': len(empty_chapters), 'total': len(empty_chapters), 'target_words_per_chapter': words_per_chapter, 'current_total_words': current_total_words, 'min_total_words': min_total_words})}\n\n"
+
+            # Generate each chapter
+            generated_count = 0
+            failed_chapters = []
+            generated_words = 0
+
+            for idx, chapter in enumerate(empty_chapters, 1):
+                try:
+                    # Skip chapters without summary
+                    if not chapter.summary:
+                        failed_chapters.append({
+                            "chapter_id": str(chapter.id),
+                            "chapter_title": chapter.title,
+                            "reason": "No summary"
+                        })
+                        yield f"event: progress\ndata: {json.dumps({'current': idx, 'total': len(empty_chapters), 'chapter_title': chapter.title, 'status': 'skipped', 'reason': 'No summary'})}\n\n"
+                        continue
+
+                    # Get project context (simplified - reuse from bulk generation)
+                    characters_result = await db.execute(
+                        select(Character).where(Character.project_id == project_id)
+                    )
+                    characters = characters_result.scalars().all()
+
+                    quests_result = await db.execute(
+                        select(Quest).where(Quest.project_id == project_id)
+                    )
+                    quests = quests_result.scalars().all()
+
+                    world_states_result = await db.execute(
+                        select(WorldState).where(WorldState.project_id == project_id)
+                    )
+                    world_states = world_states_result.scalars().all()
+
+                    # Create START snapshot (capture current state before generation)
+                    character_states = [
+                        {
+                            "character_id": char.id,
+                            "name": char.name,
+                            "level": char.level,
+                            "class_name": char.class_name,
+                            "stats": char.stats,
+                            "skills": char.skills,
+                            "inventory": char.inventory,
+                            "personality_traits": char.personality_traits
+                        }
+                        for char in characters
+                    ]
+
+                    quest_states = [
+                        {
+                            "quest_id": quest.id,
+                            "title": quest.title,
+                            "status": quest.status,
+                            "objectives": quest.objectives
+                        }
+                        for quest in quests
+                    ]
+
+                    world_state_refs = [
+                        {
+                            "world_state_id": ws.id,
+                            "name": ws.name
+                        }
+                        for ws in world_states
+                    ]
+
+                    # Check if START snapshot already exists
+                    existing_start = await db.execute(
+                        select(ChapterSnapshot).where(
+                            ChapterSnapshot.chapter_id == chapter.id,
+                            ChapterSnapshot.snapshot_type == SnapshotType.START
+                        )
+                    )
+                    start_snapshot = existing_start.scalar_one_or_none()
+
+                    if not start_snapshot:
+                        # Create new START snapshot
+                        start_snapshot = ChapterSnapshot(
+                            chapter_id=chapter.id,
+                            snapshot_type=SnapshotType.START,
+                            character_states=character_states,
+                            quest_states=quest_states,
+                            world_state_refs=world_state_refs,
+                            notes="Snapshot before AI content generation (streaming)"
+                        )
+                        db.add(start_snapshot)
+                        await db.commit()
+                        await db.refresh(start_snapshot)
+
+                    # Build context
+                    previous_chapters = [ch for ch in all_chapters if ch.order < chapter.order]
+
+                    context_parts = [
+                        f"# Project: {project.title}",
+                        f"Genre: {project.genre}",
+                        f"Description: {project.description}",
+                        "",
+                        f"# Current Chapter: {chapter.title}",
+                        f"Chapter Number: {chapter.order + 1}",
+                        f"Summary: {chapter.summary}",
+                        ""
+                    ]
+
+                    # Add previous chapters context
+                    if previous_chapters:
+                        context_parts.append("# Previous Chapters (for continuity):")
+                        for prev_ch in previous_chapters[-2:]:
+                            context_parts.append(f"\n## {prev_ch.title}")
+                            if prev_ch.content and len(prev_ch.content) > 150:
+                                context_parts.append(f"Excerpt: {prev_ch.content[:150]}...")
+                        context_parts.append("")
+
+                    # Add characters
+                    if characters:
+                        context_parts.append("# Characters:")
+                        for char in characters[:5]:
+                            context_parts.append(f"• {char.name} (Level {char.level} {char.class_name})")
+                        context_parts.append("")
+
+                    # Add quests
+                    if quests:
+                        context_parts.append("# Active Quests:")
+                        for quest in quests[:3]:
+                            if quest.status in ['not_started', 'in_progress']:
+                                context_parts.append(f"• {quest.title} ({quest.status})")
+                        context_parts.append("")
+
+                    # Build project context for LangGraph generator
+                    project_context = {
+                        "title": project.title,
+                        "genre": project.genre,
+                        "description": project.description,
+                        "characters": [
+                            {
+                                "name": char.name,
+                                "level": char.level,
+                                "class_name": char.class_name,
+                                "description": char.description
+                            }
+                            for char in characters[:5]
+                        ],
+                        "quests": [
+                            {
+                                "title": quest.title,
+                                "description": quest.description,
+                                "status": quest.status
+                            }
+                            for quest in quests[:3]
+                            if quest.status in ['not_started', 'in_progress']
+                        ],
+                        "previous_chapters": [
+                            {
+                                "title": prev_ch.title,
+                                "content": prev_ch.content
+                            }
+                            for prev_ch in previous_chapters[-3:]  # Last 3 chapters
+                            if prev_ch.content
+                        ]
+                    }
+
+                    # Use LangGraph-based chapter generator with validation loop
+                    from app.agents.chapter_generation_graph import create_chapter_generator
+
+                    generator = create_chapter_generator(
+                        max_iterations=3,  # Allow up to 3 refinement iterations
+                        min_acceptable_score=0.8  # Require 80% validation score
+                    )
+
+                    # Generate chapter content with automatic validation and refinement
+                    generation_result = generator.generate_chapter_content(
+                        chapter_title=chapter.title,
+                        chapter_summary=chapter.summary,
+                        target_word_count=words_per_chapter,
+                        project_context=project_context
+                    )
+
+                    # Extract results
+                    generated_content = generation_result["content"]
+                    word_count = generation_result["word_count"]
+                    iterations_used = generation_result["metadata"]["iterations"]
+                    final_score = generation_result["metadata"]["final_score"]
+                    target_achieved = generation_result["metadata"]["target_achieved"]
+
+                    # Update chapter
+                    chapter.content = generated_content
+                    chapter.word_count = word_count
+                    generated_words += word_count
+
+                    # Track if validation failed even after retries
+                    if not target_achieved:
+                        failed_chapters.append({
+                            "chapter_id": str(chapter.id),
+                            "chapter_title": chapter.title,
+                            "reason": f"Word count validation did not achieve target after {iterations_used} iterations: {word_count} words (target: {words_per_chapter}, score: {final_score:.2%})",
+                            "validation_score": final_score
+                        })
+
+                    await db.commit()
+                    await db.refresh(chapter)
+
+                    # Update cache
+                    set_chapter_cache(chapter.id, serialize_model(chapter))
+
+                    generated_count += 1
+
+                    # Send progress event
+                    yield f"event: progress\ndata: {json.dumps({'current': idx, 'total': len(empty_chapters), 'chapter_id': str(chapter.id), 'chapter_title': chapter.title, 'word_count': chapter.word_count, 'status': 'completed', 'generated_words': generated_words, 'current_total': current_total_words + generated_words, 'iterations': iterations_used, 'validation_score': final_score})}\n\n"
+
+                except Exception as e:
+                    error_msg = str(e)
+                    failed_chapters.append({
+                        "chapter_id": str(chapter.id),
+                        "chapter_title": chapter.title,
+                        "reason": error_msg
+                    })
+                    yield f"event: progress\ndata: {json.dumps({'current': idx, 'total': len(empty_chapters), 'chapter_title': chapter.title, 'status': 'failed', 'error': error_msg})}\n\n"
+
+            # Calculate final total
+            final_total_words = current_total_words + generated_words
+            meets_minimum = final_total_words >= min_total_words
+
+            # Run project-level validation after generation completes
+            from app.agents.project_verification import ProjectVerificationOrchestrator
+
+            # Refresh chapters from database to get latest content
+            result = await db.execute(
+                select(Chapter)
+                .where(Chapter.project_id == project_id)
+                .order_by(Chapter.order)
+            )
+            all_chapters_refreshed = result.scalars().all()
+
+            # Build project data for validation
+            project_data = {
+                "id": project.id,
+                "title": project.title,
+                "genre": project.genre,
+                "description": project.description,
+                "chapters": [
+                    {
+                        "id": str(ch.id),
+                        "title": ch.title,
+                        "content": ch.content or "",
+                        "order": ch.order,
+                        "word_count": ch.word_count or 0
+                    }
+                    for ch in all_chapters_refreshed
+                ]
+            }
+
+            # Run project verification
+            verification_orchestrator = ProjectVerificationOrchestrator()
+            verification_results = verification_orchestrator.verify_project(
+                project_data=project_data,
+                min_total_words=min_total_words,
+                min_chapter_words=500
+            )
+
+            # Send verification event with results
+            yield f"event: verification\ndata: {json.dumps(verification_results)}\n\n"
+
+            # Send complete event
+            yield f"event: complete\ndata: {json.dumps({'generated_count': generated_count, 'total': len(empty_chapters), 'failed_count': len(failed_chapters), 'initial_words': current_total_words, 'generated_words': generated_words, 'final_total_words': final_total_words, 'min_total_words': min_total_words, 'meets_minimum': meets_minimum, 'failed_chapters': failed_chapters, 'verification': verification_results})}\n\n"
+
+        except Exception as e:
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no"  # Disable nginx buffering
+        }
+    )
