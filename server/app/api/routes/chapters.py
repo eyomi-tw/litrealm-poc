@@ -715,14 +715,88 @@ Please write the chapter content now:"""
 
     # Generate content using AI with retry logic
     story_agent = StoryAgent()
-    max_retries = 3
+    max_retries = 5  # Increased from 3 to allow for word count retries
     retry_count = 0
     last_error = None
+
+    # Minimum acceptable word count (90% of target, aligned with validation)
+    min_acceptable_words = int(target_word_count * 0.9)
+    max_acceptable_words = int(target_word_count * 1.1)
 
     while retry_count < max_retries:
         try:
             result = await story_agent.ainvoke(prompt, context={})
-            break  # Success, exit retry loop
+
+            # STRICT WORD COUNT VALIDATION
+            if result and result.get("response"):
+                generated_content = result["response"]
+                from app.utils.text import count_words
+                actual_word_count = count_words(generated_content)
+
+                # Check if word count meets minimum requirement
+                if actual_word_count < min_acceptable_words:
+                    retry_count += 1
+                    word_shortage = target_word_count - actual_word_count
+
+                    if retry_count < max_retries:
+                        print(f"Generated content too short: {actual_word_count} words (target: {target_word_count}, min: {min_acceptable_words}). Retry {retry_count}/{max_retries}")
+
+                        # Update prompt to emphasize word count requirement
+                        prompt = f"""You are a creative writing assistant for a {project.genre} story.
+
+{context}
+
+# Task:
+Write the full content for the chapter "{chapter.title}" based on the summary provided.
+
+# CRITICAL REQUIREMENTS:
+**YOUR PREVIOUS ATTEMPT WAS TOO SHORT ({actual_word_count} words). YOU MUST WRITE AT LEAST {min_acceptable_words} WORDS.**
+
+The target is {target_word_count} words. You MUST write between {min_acceptable_words} and {max_acceptable_words} words.
+
+DO NOT write a short summary or abbreviated version. Write the COMPLETE, FULL chapter with:
+- Detailed scene descriptions and world-building
+- Extended character dialogue and interactions
+- Inner thoughts and character development
+- Action sequences described in detail
+- Proper pacing with scene transitions
+- Rich sensory details (sights, sounds, smells, feelings)
+
+# Additional Requirements:
+1. Write in a narrative style appropriate for {project.genre}
+2. Maintain continuity with previous chapters
+3. Develop characters authentically based on their established personalities and stats
+4. Progress any relevant quests naturally
+5. Use the world setting and locations appropriately
+6. Include extensive dialogue, action, and description
+7. Ensure the chapter flows well and ends with a natural conclusion or cliffhanger{outline_instruction}
+
+# Chapter Summary to Base Content On:
+{chapter.summary}
+
+**YOU MUST ADD {word_shortage} MORE WORDS TO REACH THE MINIMUM REQUIREMENT OF {min_acceptable_words} WORDS.**
+
+Write the COMPLETE, FULL-LENGTH chapter now (minimum {min_acceptable_words} words):"""
+
+                        import asyncio
+                        await asyncio.sleep(2)  # Brief pause before retry
+                        continue  # Retry with updated prompt
+                    else:
+                        # Max retries reached, but content is too short
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"AI generated content is too short: {actual_word_count} words (minimum required: {min_acceptable_words} words, target: {target_word_count} words). Please try generating again or adjust the target word count."
+                        )
+
+                # Word count is acceptable, break out of retry loop
+                print(f"Content generation successful: {actual_word_count} words (target: {target_word_count})")
+                break
+            else:
+                raise ValueError("No response generated from AI")
+
+        except HTTPException:
+            # Re-raise HTTP exceptions directly
+            raise
         except Exception as e:
             last_error = e
             retry_count += 1
@@ -744,15 +818,16 @@ Please write the chapter content now:"""
                     detail=f"AI service temporarily unavailable. Please try again in a few moments. Error: {error_str}"
                 )
 
-    if not result:
+    if not result or not result.get("response"):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Failed to generate content after multiple retries. Please try again later."
         )
 
     # Update chapter with generated content
+    from app.utils.text import count_words
     chapter.content = result["response"]
-    chapter.word_count = len(result["response"].split())
+    chapter.word_count = count_words(result["response"])
 
     await db.commit()
     await db.refresh(chapter)
@@ -1468,14 +1543,68 @@ Write the full content for the chapter "{chapter.title}" based on the summary pr
 
 Please write the chapter content now:"""
 
-            # Generate content using AI
+            # Generate content using AI with word count validation
             story_agent = StoryAgent()
-            result = await story_agent.ainvoke(prompt, context={})
+            min_acceptable_words = int(words_per_chapter * 0.9)
+            max_acceptable_words = int(words_per_chapter * 1.1)
 
-            # Update chapter with generated content
-            chapter.content = result["response"]
-            chapter.word_count = len(result["response"].split())
-            generated_words += chapter.word_count
+            # Try up to 3 times to get acceptable word count
+            generation_attempts = 0
+            max_generation_attempts = 3
+            generation_successful = False
+
+            while generation_attempts < max_generation_attempts:
+                try:
+                    result = await story_agent.ainvoke(prompt, context={})
+
+                    if result and result.get("response"):
+                        from app.utils.text import count_words
+                        actual_word_count = count_words(result["response"])
+
+                        # Check if word count meets minimum
+                        if actual_word_count >= min_acceptable_words:
+                            # Success!
+                            chapter.content = result["response"]
+                            chapter.word_count = actual_word_count
+                            generated_words += actual_word_count
+                            generation_successful = True
+                            break
+                        else:
+                            # Too short, retry with stronger emphasis
+                            generation_attempts += 1
+                            if generation_attempts < max_generation_attempts:
+                                word_shortage = words_per_chapter - actual_word_count
+                                prompt = f"""You are a creative writing assistant for a {project.genre} story.
+
+{context}
+
+# Task:
+Write the full content for the chapter "{chapter.title}" based on the summary provided.
+
+# CRITICAL REQUIREMENTS:
+**YOUR PREVIOUS ATTEMPT WAS TOO SHORT ({actual_word_count} words). YOU MUST WRITE AT LEAST {min_acceptable_words} WORDS.**
+
+The target is {words_per_chapter} words. Write the COMPLETE, FULL chapter with detailed descriptions, dialogue, and action.
+
+**YOU MUST ADD {word_shortage} MORE WORDS.**
+
+# Chapter Summary:
+{chapter.summary}
+
+Write the COMPLETE chapter now (minimum {min_acceptable_words} words):"""
+                                await asyncio.sleep(2)
+                                continue
+                    else:
+                        raise ValueError("No response from AI")
+
+                except Exception as gen_error:
+                    generation_attempts += 1
+                    if generation_attempts >= max_generation_attempts:
+                        raise gen_error
+                    await asyncio.sleep(2)
+
+            if not generation_successful:
+                raise ValueError(f"Failed to generate content meeting minimum {min_acceptable_words} words after {max_generation_attempts} attempts")
 
             await db.commit()
             await db.refresh(chapter)
