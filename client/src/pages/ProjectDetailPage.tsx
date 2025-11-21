@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useProjectStore } from '../stores/useProjectStore';
-import { agentApi, outlinesApi } from '../services/api';
+import { agentApi, outlinesApi, chaptersApi } from '../services/api';
 
 export default function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     currentProject,
     chapters,
@@ -34,10 +35,85 @@ export default function ProjectDetailPage() {
     deleteProject,
   } = useProjectStore();
 
-  const [activeTab, setActiveTab] = useState<'chapters' | 'characters' | 'quests' | 'world' | 'outline' | 'ai'>('world');
+  // Initialize activeTab from navigation state, URL hash, or default
+  const getInitialTab = (): 'chapters' | 'characters' | 'quests' | 'world' | 'outline' | 'ai' => {
+    // Check if tab was passed via navigation state
+    const stateTab = (location.state as any)?.tab;
+    if (stateTab) {
+      const validTabs = ['chapters', 'characters', 'quests', 'world', 'outline', 'ai'];
+      if (validTabs.includes(stateTab)) {
+        return stateTab;
+      }
+    }
+
+    // Fall back to URL hash
+    const hash = window.location.hash.replace('#', '');
+    const validTabs = ['chapters', 'characters', 'quests', 'world', 'outline', 'ai'];
+    return validTabs.includes(hash) ? hash as any : 'world';
+  };
+
+  const [activeTab, setActiveTab] = useState<'chapters' | 'characters' | 'quests' | 'world' | 'outline' | 'ai'>(getInitialTab());
   const [aiMessage, setAiMessage] = useState('');
   const [aiResponse, setAiResponse] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
+
+  // Collapsible state for outlines and acts
+  const [collapsedOutlines, setCollapsedOutlines] = useState<Set<string>>(new Set());
+  const [collapsedActs, setCollapsedActs] = useState<Set<string>>(new Set());
+
+  // Toggle functions for collapsible sections
+  const toggleOutline = (outlineId: string) => {
+    setCollapsedOutlines((prev: Set<string>) => {
+      const newSet = new Set(prev);
+      if (newSet.has(outlineId)) {
+        newSet.delete(outlineId);
+      } else {
+        newSet.add(outlineId);
+      }
+      return newSet;
+    });
+  };
+
+  const toggleAct = (actKey: string) => {
+    setCollapsedActs((prev: Set<string>) => {
+      const newSet = new Set(prev);
+      if (newSet.has(actKey)) {
+        newSet.delete(actKey);
+      } else {
+        newSet.add(actKey);
+      }
+      return newSet;
+    });
+  };
+
+  // Bulk generation progress state
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generationProgress, setGenerationProgress] = useState<{
+    current: number;
+    total: number;
+    currentChapter: string;
+    status: string;
+    totalWords: number;
+  } | null>(null);
+
+  // Project verification state
+  const [verificationResults, setVerificationResults] = useState<{
+    overall_score: number;
+    passed: boolean;
+    results: Array<{
+      agent_name: string;
+      score: number;
+      passed: boolean;
+      message: string;
+      suggestions: string[];
+    }>;
+    summary: {
+      total_chapters: number;
+      empty_chapters: number;
+      total_words: number;
+      min_required_words: number;
+    };
+  } | null>(null);
 
   // World State modal state
   const [showWorldStateModal, setShowWorldStateModal] = useState(false);
@@ -654,57 +730,188 @@ export default function ProjectDetailPage() {
     }
   };
 
-  const handleGenerateAllChapterContent = async (outlineId: string, outlineTitle: string) => {
+  const handleGenerateAllEmptyChapters = async () => {
     if (!id) return;
 
-    // Prompt for total word count
+    // Count empty chapters
+    const emptyChapters = chapters.filter(ch => !ch.content || ch.content.trim().length < 100);
+
+    if (emptyChapters.length === 0) {
+      alert('No empty chapters found. All chapters already have content.');
+      return;
+    }
+
+    // Prompt for minimum total word count
     const wordCountInput = window.prompt(
-      `Enter the total target word count for all chapters in "${outlineTitle}".\n\n` +
-      `This will be distributed evenly across all empty chapters.\n\n` +
-      `Default: 40000 words`,
+      `Generate AI content for all ${emptyChapters.length} empty chapters in this project.\n\n` +
+      `Enter the minimum total word count for the entire book:\n` +
+      `(The system will ensure the book reaches at least this word count)\n\n` +
+      `Default: 40000 words (publishing industry standard)`,
       '40000'
     );
 
     if (wordCountInput === null) return; // User cancelled
 
-    const totalWordCount = parseInt(wordCountInput) || 40000;
+    const minTotalWords = parseInt(wordCountInput) || 40000;
 
-    if (totalWordCount < 500) {
-      alert('Total word count must be at least 500 words.');
+    if (minTotalWords < 500) {
+      alert('Minimum total word count must be at least 500 words.');
       return;
     }
 
     const confirmGenerate = window.confirm(
-      `This will generate AI content for all empty chapters in "${outlineTitle}".\n\n` +
-      `Target total: ${totalWordCount.toLocaleString()} words\n\n` +
+      `This will generate AI content for ${emptyChapters.length} empty chapters.\n\n` +
+      `Minimum total book word count: ${minTotalWords.toLocaleString()} words\n` +
+      `Empty chapters: ${emptyChapters.length}\n\n` +
       `This may take several minutes depending on the number of chapters.\n\nContinue?`
     );
 
     if (!confirmGenerate) return;
 
-    try {
-      const result = await outlinesApi.generateAllContent(outlineId, totalWordCount);
+    // Initialize streaming
+    setIsGenerating(true);
+    setGenerationProgress(null);
 
-      if (result.chapters_failed > 0) {
-        alert(
-          `Generation completed with some errors:\n` +
-          `✓ ${result.chapters_processed} chapters generated successfully\n` +
-          `✗ ${result.chapters_failed} chapters failed\n\n` +
-          `Check the console for details.`
-        );
-        console.log('Generation results:', result.results);
-      } else {
-        alert(
-          `Successfully generated content for ${result.chapters_processed} chapters!\n\n` +
-          `You can now review and edit the generated content.`
-        );
+    const token = localStorage.getItem('access_token');
+    const eventSource = new EventSource(
+      `http://localhost:8000/api/chapters/project/${id}/generate-all-empty-stream?min_total_words=${minTotalWords}&token=${token}`
+    );
+
+    eventSource.addEventListener('start', (event) => {
+      const data = JSON.parse(event.data);
+      setGenerationProgress({
+        current: 0,
+        total: data.total_chapters,
+        currentChapter: 'Starting...',
+        status: 'initializing',
+        totalWords: 0,
+      });
+    });
+
+    eventSource.addEventListener('progress', (event) => {
+      const data = JSON.parse(event.data);
+      setGenerationProgress({
+        current: data.current,
+        total: data.total,
+        currentChapter: data.chapter_title,
+        status: 'generating',
+        totalWords: data.current_total || data.total_words || 0,
+      });
+
+      // Refresh chapters list when a chapter is completed
+      if (data.status === 'completed' && data.chapter_id) {
+        fetchChapters(id);
+      }
+    });
+
+    eventSource.addEventListener('verification', (event) => {
+      const verification = JSON.parse(event.data);
+      console.log('Project Verification Results:', verification);
+
+      // Store verification for display in complete event
+      (window as any).__lastVerification = verification;
+    });
+
+    eventSource.addEventListener('complete', (event) => {
+      const data = JSON.parse(event.data);
+      eventSource.close();
+      setIsGenerating(false);
+      setGenerationProgress(null);
+
+      // Get verification results
+      const verification = data.verification || (window as any).__lastVerification;
+      const overallScore = verification?.overall?.score || 0;
+      const qualityTier = verification?.overall?.details?.quality_tier || 'Unknown';
+      const passed = verification?.overall?.passed || false;
+
+      // Build quality report
+      let qualityReport = '';
+      if (verification) {
+        qualityReport = `\n\n📊 Quality Report:\n` +
+          `Score: ${(overallScore * 100).toFixed(1)}% (${qualityTier})\n` +
+          `Status: ${passed ? '✓ PASSED' : '✗ NEEDS IMPROVEMENT'}\n`;
+
+        // Add failed agents if any
+        const failedAgents = verification.individual_results?.filter((r: any) => !r.passed) || [];
+        if (failedAgents.length > 0) {
+          qualityReport += `\nIssues Found:\n`;
+          failedAgents.forEach((agent: any) => {
+            qualityReport += `• ${agent.agent_name}: ${agent.issues?.[0] || 'Failed validation'}\n`;
+          });
+        }
       }
 
+      if (data.failed_chapters && data.failed_chapters.length > 0) {
+        alert(
+          `Generation completed with some errors:\n` +
+          `✓ ${data.generated_count} chapters generated successfully\n` +
+          `✗ ${data.failed_count} chapters failed\n\n` +
+          `Final total words: ${data.final_total_words.toLocaleString()}\n` +
+          `Generated words: ${data.generated_words.toLocaleString()}\n` +
+          qualityReport +
+          `\nCheck the console for details.`
+        );
+        console.log('Failed chapters:', data.failed_chapters);
+        if (verification) console.log('Verification details:', verification);
+      } else {
+        alert(
+          `Successfully generated content for ${data.generated_count} chapters!\n\n` +
+          `Final total words: ${data.final_total_words.toLocaleString()}\n` +
+          `Generated words: ${data.generated_words.toLocaleString()}\n` +
+          qualityReport +
+          `\nYou can now review and edit the generated content.`
+        );
+        if (verification) console.log('Verification details:', verification);
+      }
+
+      // Clean up
+      delete (window as any).__lastVerification;
+      fetchChapters(id);
+    });
+
+    eventSource.addEventListener('error', (event: any) => {
+      console.error('SSE error:', event);
+      eventSource.close();
+      setIsGenerating(false);
+      setGenerationProgress(null);
+      alert('Connection error during chapter generation. Please try again.');
+    });
+  };
+
+  const handleDeleteAllChapters = async () => {
+    if (!id) return;
+
+    const chapterCount = chapters.length;
+
+    if (chapterCount === 0) {
+      alert('No chapters to delete.');
+      return;
+    }
+
+    const confirmDelete = window.confirm(
+      `⚠️ WARNING: This will permanently delete ALL ${chapterCount} chapters from this project!\n\n` +
+      `This action CANNOT be undone.\n\n` +
+      `Are you absolutely sure you want to delete all chapters?`
+    );
+
+    if (!confirmDelete) return;
+
+    // Double confirmation for safety
+    const doubleConfirm = window.confirm(
+      `Final confirmation:\n\n` +
+      `Delete ${chapterCount} chapters permanently?\n\n` +
+      `Click OK to DELETE ALL CHAPTERS or Cancel to abort.`
+    );
+
+    if (!doubleConfirm) return;
+
+    try {
+      const result = await chaptersApi.deleteAllByProject(id);
+      alert(result.message);
       await fetchChapters(id);
-    } catch (error: any) {
-      console.error('Bulk generation error:', error);
-      const errorMessage = error.response?.data?.detail || error.message || 'Error generating chapter content';
-      alert(`Failed to generate chapter content:\n${errorMessage}`);
+    } catch (error) {
+      console.error('Error deleting all chapters:', error);
+      alert('Failed to delete chapters. Please try again.');
     }
   };
 
@@ -907,13 +1114,170 @@ export default function ProjectDetailPage() {
         <div>
           <div className="flex justify-between items-center mb-4">
             <h2 className="text-2xl font-bold">Chapters</h2>
-            <button
-              onClick={handleCreateChapter}
-              className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
-            >
-              Add Chapter
-            </button>
+            <div className="flex gap-2">
+              <button
+                onClick={handleGenerateAllEmptyChapters}
+                className="bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-700"
+              >
+                Generate All Empty Chapters
+              </button>
+              <button
+                onClick={handleDeleteAllChapters}
+                className="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700"
+              >
+                Delete All Chapters
+              </button>
+              <button
+                onClick={handleCreateChapter}
+                className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700"
+              >
+                Add Chapter
+              </button>
+            </div>
           </div>
+
+          {/* Progress UI for bulk generation */}
+          {isGenerating && generationProgress && (
+            <div className="mb-6 bg-indigo-50 border-2 border-indigo-200 rounded-lg p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-semibold text-indigo-900">
+                  Generating Chapters...
+                </h3>
+                <span className="text-sm text-indigo-600 font-medium">
+                  {generationProgress.current} / {generationProgress.total}
+                </span>
+              </div>
+
+              {/* Progress Bar */}
+              <div className="w-full bg-indigo-100 rounded-full h-3 mb-4 overflow-hidden">
+                <div
+                  className="bg-indigo-600 h-3 rounded-full transition-all duration-300 ease-out"
+                  style={{ width: `${(generationProgress.current / generationProgress.total) * 100}%` }}
+                />
+              </div>
+
+              {/* Current Chapter & Stats */}
+              <div className="space-y-2">
+                <p className="text-sm text-indigo-800">
+                  <span className="font-medium">Current:</span> {generationProgress.currentChapter}
+                </p>
+                <p className="text-sm text-indigo-700">
+                  <span className="font-medium">Total words generated:</span> {generationProgress.totalWords.toLocaleString()}
+                </p>
+                <p className="text-xs text-indigo-600 italic">
+                  This may take several minutes. Please don't close this page.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Verification Results UI */}
+          {verificationResults && (
+            <div className={`mb-6 border-2 rounded-lg p-6 ${
+              verificationResults.passed
+                ? 'bg-green-50 border-green-200'
+                : 'bg-yellow-50 border-yellow-200'
+            }`}>
+              <div className="flex items-center justify-between mb-4">
+                <h3 className={`text-lg font-semibold ${
+                  verificationResults.passed ? 'text-green-900' : 'text-yellow-900'
+                }`}>
+                  {verificationResults.passed ? '✓ Project Validation Passed' : '⚠ Project Needs Improvement'}
+                </h3>
+                <button
+                  onClick={() => setVerificationResults(null)}
+                  className="text-gray-500 hover:text-gray-700"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Overall Score */}
+              <div className="mb-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-sm font-medium text-gray-700">Overall Score</span>
+                  <span className={`text-lg font-bold ${
+                    verificationResults.overall_score >= 80 ? 'text-green-600' :
+                    verificationResults.overall_score >= 60 ? 'text-yellow-600' : 'text-red-600'
+                  }`}>
+                    {verificationResults.overall_score}/100
+                  </span>
+                </div>
+                <div className="w-full bg-gray-200 rounded-full h-2 overflow-hidden">
+                  <div
+                    className={`h-2 rounded-full transition-all duration-300 ${
+                      verificationResults.overall_score >= 80 ? 'bg-green-600' :
+                      verificationResults.overall_score >= 60 ? 'bg-yellow-600' : 'bg-red-600'
+                    }`}
+                    style={{ width: `${verificationResults.overall_score}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Summary Stats */}
+              <div className="grid grid-cols-2 gap-4 mb-4 p-4 bg-white rounded border border-gray-200">
+                <div>
+                  <p className="text-xs text-gray-500">Total Chapters</p>
+                  <p className="text-lg font-semibold text-gray-900">{verificationResults.summary.total_chapters}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Total Words</p>
+                  <p className="text-lg font-semibold text-gray-900">{verificationResults.summary.total_words.toLocaleString()}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Empty Chapters</p>
+                  <p className={`text-lg font-semibold ${
+                    verificationResults.summary.empty_chapters === 0 ? 'text-green-600' : 'text-red-600'
+                  }`}>
+                    {verificationResults.summary.empty_chapters}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500">Required Words</p>
+                  <p className="text-lg font-semibold text-gray-900">{verificationResults.summary.min_required_words.toLocaleString()}</p>
+                </div>
+              </div>
+
+              {/* Agent Results */}
+              <div className="space-y-3">
+                {verificationResults.results.map((result, idx) => (
+                  <div key={idx} className={`p-4 rounded border ${
+                    result.passed ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'
+                  }`}>
+                    <div className="flex items-start justify-between mb-2">
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className={`text-lg ${result.passed ? 'text-green-600' : 'text-red-600'}`}>
+                            {result.passed ? '✓' : '✗'}
+                          </span>
+                          <h4 className="font-medium text-gray-900">{result.agent_name}</h4>
+                        </div>
+                        <p className="text-sm text-gray-700">{result.message}</p>
+                      </div>
+                      <span className={`text-sm font-semibold px-2 py-1 rounded ${
+                        result.score >= 80 ? 'bg-green-100 text-green-700' :
+                        result.score >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'
+                      }`}>
+                        {result.score}/100
+                      </span>
+                    </div>
+
+                    {result.suggestions && result.suggestions.length > 0 && (
+                      <div className="mt-2 pl-6">
+                        <p className="text-xs font-medium text-gray-600 mb-1">Suggestions:</p>
+                        <ul className="list-disc list-inside text-xs text-gray-600 space-y-1">
+                          {result.suggestions.map((suggestion, sIdx) => (
+                            <li key={sIdx}>{suggestion}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-6">
             {(() => {
               // Group chapters by outline
@@ -940,13 +1304,18 @@ export default function ProjectDetailPage() {
               return groupedChapters.map(({ outlineId, outline, chaptersByAct, outlineChapters }) => {
                 // Calculate totals for this outline
                 const totalWordCount = outlineChapters.reduce((sum, chapter) => sum + (chapter.word_count || 0), 0);
-                const totalCharCount = outlineChapters.reduce((sum, chapter) => sum + (chapter.content?.length || 0), 0);
+
+                const isCollapsed = collapsedOutlines.has(outlineId);
 
                 return (
                 <div key={outlineId} className="bg-white rounded-lg shadow-md border-2 border-gray-200">
                   {/* Outline Header */}
-                  <div className="bg-gradient-to-r from-indigo-50 to-purple-50 px-6 py-4 border-b-2 border-indigo-200">
+                  <div
+                    className="bg-gradient-to-r from-indigo-50 to-purple-50 px-6 py-4 border-b-2 border-indigo-200 cursor-pointer hover:from-indigo-100 hover:to-purple-100 transition-colors"
+                    onClick={() => toggleOutline(outlineId)}
+                  >
                     <div className="flex items-center gap-2">
+                      <span className="text-lg text-gray-600">{isCollapsed ? '▶' : '▼'}</span>
                       <span className="text-2xl">{outlineId === 'manual' ? '📝' : '📖'}</span>
                       <h3 className="text-lg font-bold text-gray-800">
                         {outlineId === 'manual' ? 'Manual Chapters (No Outline)' : `From Outline: "${outline?.title}"`}
@@ -954,32 +1323,23 @@ export default function ProjectDetailPage() {
                       <span className="ml-auto text-sm text-gray-600">
                         {outlineChapters.length} chapter{outlineChapters.length !== 1 ? 's' : ''}
                       </span>
-                      {outlineId !== 'manual' && outline && (
-                        <button
-                          onClick={() => handleGenerateAllChapterContent(outline.id, outline.title)}
-                          className="px-3 py-1 bg-purple-600 text-white text-sm rounded hover:bg-purple-700"
-                        >
-                          Generate All Content
-                        </button>
-                      )}
                     </div>
-                    {outline?.description && (
+                    {!isCollapsed && outline?.description && (
                       <p className="text-sm text-gray-600 mt-1">{outline.description}</p>
                     )}
                     {/* Totals Row */}
-                    <div className="flex items-center gap-4 mt-3 pt-3 border-t border-indigo-200">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-indigo-700">Total Words:</span>
-                        <span className="text-sm text-gray-700">{totalWordCount.toLocaleString()}</span>
+                    {!isCollapsed && (
+                      <div className="flex items-center gap-4 mt-3 pt-3 border-t border-indigo-200">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-indigo-700">Total Words:</span>
+                          <span className="text-sm text-gray-700">{totalWordCount.toLocaleString()}</span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-indigo-700">Total Characters:</span>
-                        <span className="text-sm text-gray-700">{totalCharCount.toLocaleString()}</span>
-                      </div>
-                    </div>
+                    )}
                   </div>
 
                   {/* Chapters grouped by Act */}
+                  {!isCollapsed && (
                   <div className="p-4">
                     {outlineId === 'manual' ? (
                       // Manual chapters - no act grouping
@@ -1036,16 +1396,29 @@ export default function ProjectDetailPage() {
                             const actInfo = outline?.structure?.find((s, idx) =>
                               actNumber !== null && (s.type === 'act' && idx + 1 === actNumber)
                             );
+                            const actCollapseKey = `${outlineId}_${actKey}`;
+                            const isActCollapsed = collapsedActs.has(actCollapseKey);
 
                             return (
                               <div key={actKey} className="border-l-4 border-indigo-400 pl-4">
-                                <h4 className="font-semibold text-indigo-700 mb-2">
-                                  {actKey === 'no_act' ? 'Unassigned Chapters' : actInfo?.title || `Act ${actNumber}`}
-                                </h4>
-                                {actInfo?.description && (
-                                  <p className="text-sm text-gray-600 mb-3">{actInfo.description}</p>
-                                )}
-                                <div className="space-y-2">
+                                <div
+                                  className="flex items-center gap-2 cursor-pointer hover:bg-indigo-50 -ml-4 pl-4 py-1 rounded transition-colors"
+                                  onClick={() => toggleAct(actCollapseKey)}
+                                >
+                                  <span className="text-sm text-gray-600">{isActCollapsed ? '▶' : '▼'}</span>
+                                  <h4 className="font-semibold text-indigo-700">
+                                    {actKey === 'no_act' ? 'Unassigned Chapters' : actInfo?.title || `Act ${actNumber}`}
+                                  </h4>
+                                  <span className="ml-auto text-xs text-gray-600">
+                                    {actChapters.length} chapter{actChapters.length !== 1 ? 's' : ''}
+                                  </span>
+                                </div>
+                                {!isActCollapsed && (
+                                  <>
+                                    {actInfo?.description && (
+                                      <p className="text-sm text-gray-600 mb-3 mt-2">{actInfo.description}</p>
+                                    )}
+                                    <div className="space-y-2 mt-2">
                                   {actChapters
                                     .sort((a, b) => (a.outline_chapter_number || 0) - (b.outline_chapter_number || 0))
                                     .map((chapter) => (
@@ -1088,13 +1461,16 @@ export default function ProjectDetailPage() {
                                         </div>
                                       </div>
                                     ))}
-                                </div>
+                                    </div>
+                                  </>
+                                )}
                               </div>
                             );
                           })}
                       </div>
                     )}
                   </div>
+                  )}
                 </div>
                 );
               });
@@ -1362,22 +1738,37 @@ export default function ProjectDetailPage() {
             </button>
           </div>
           <div className="space-y-4">
-            {outlines.map((outline) => (
-              <div key={outline.id} className="bg-white p-6 rounded-lg shadow">
-                <div className="flex justify-between items-start mb-4">
-                  <div>
-                    <h3 className="font-bold text-xl mb-2">{outline.title}</h3>
-                    <p className="text-gray-600">{outline.description}</p>
+            {outlines.map((outline) => {
+              const isOutlineCollapsed = collapsedOutlines.has(`outline_tab_${outline.id}`);
+
+              return (
+              <div key={outline.id} className="bg-white rounded-lg shadow">
+                <div className="flex justify-between items-start p-6 pb-4">
+                  <div
+                    className="flex-1 cursor-pointer hover:bg-gray-50 -m-6 p-6 rounded-t-lg transition-colors"
+                    onClick={() => toggleOutline(`outline_tab_${outline.id}`)}
+                  >
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className="text-lg text-gray-600">{isOutlineCollapsed ? '▶' : '▼'}</span>
+                      <h3 className="font-bold text-xl">{outline.title}</h3>
+                    </div>
+                    {!isOutlineCollapsed && <p className="text-gray-600 ml-7">{outline.description}</p>}
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 ml-4 z-10">
                     <button
-                      onClick={() => handleGenerateChaptersFromOutline(outline.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleGenerateChaptersFromOutline(outline.id);
+                      }}
                       className="px-3 py-1 bg-green-600 text-white text-sm rounded hover:bg-green-700"
                     >
                       Generate Chapters
                     </button>
                     <button
-                      onClick={() => deleteOutline(outline.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteOutline(outline.id);
+                      }}
                       className="text-red-600 hover:text-red-800 text-sm"
                     >
                       Delete
@@ -1385,32 +1776,52 @@ export default function ProjectDetailPage() {
                   </div>
                 </div>
 
-                {outline.structure && outline.structure.length > 0 && (
-                  <div className="space-y-4 mt-4">
-                    {outline.structure.map((act, actIdx) => (
-                      <div key={actIdx} className="border-l-4 border-indigo-500 pl-4">
-                        <h4 className="font-semibold text-lg text-indigo-700">{act.title}</h4>
-                        {act.description && <p className="text-sm text-gray-600 mt-1">{act.description}</p>}
+                {!isOutlineCollapsed && outline.structure && outline.structure.length > 0 && (
+                  <div className="space-y-4 px-6 pb-4">
+                    {outline.structure.map((act, actIdx) => {
+                      const actCollapseKey = `outline_tab_${outline.id}_act_${actIdx}`;
+                      const isActCollapsed = collapsedActs.has(actCollapseKey);
 
-                        {act.chapters && act.chapters.length > 0 && (
-                          <div className="mt-3 space-y-2">
-                            {act.chapters.map((chapter, chIdx) => (
-                              <div key={chIdx} className="bg-gray-50 p-3 rounded">
-                                <div className="font-medium">
-                                  Chapter {chapter.number}: {chapter.title}
-                                </div>
-                                <p className="text-sm text-gray-700 mt-1">{chapter.summary}</p>
-                                {chapter.related_quests && chapter.related_quests.length > 0 && (
-                                  <div className="text-xs text-indigo-600 mt-2">
-                                    Quests: {chapter.related_quests.join(', ')}
+                      return (
+                      <div key={actIdx} className="border-l-4 border-indigo-500 pl-4">
+                        <div
+                          className="flex items-center gap-2 cursor-pointer hover:bg-indigo-50 -ml-4 pl-4 py-1 rounded transition-colors"
+                          onClick={() => toggleAct(actCollapseKey)}
+                        >
+                          <span className="text-sm text-gray-600">{isActCollapsed ? '▶' : '▼'}</span>
+                          <h4 className="font-semibold text-lg text-indigo-700">{act.title}</h4>
+                          {act.chapters && (
+                            <span className="ml-auto text-xs text-gray-600">
+                              {act.chapters.length} chapter{act.chapters.length !== 1 ? 's' : ''}
+                            </span>
+                          )}
+                        </div>
+                        {!isActCollapsed && (
+                          <>
+                            {act.description && <p className="text-sm text-gray-600 mt-1">{act.description}</p>}
+
+                            {act.chapters && act.chapters.length > 0 && (
+                              <div className="mt-3 space-y-2">
+                                {act.chapters.map((chapter, chIdx) => (
+                                  <div key={chIdx} className="bg-gray-50 p-3 rounded">
+                                    <div className="font-medium">
+                                      Chapter {chapter.number}: {chapter.title}
+                                    </div>
+                                    <p className="text-sm text-gray-700 mt-1">{chapter.summary}</p>
+                                    {chapter.related_quests && chapter.related_quests.length > 0 && (
+                                      <div className="text-xs text-indigo-600 mt-2">
+                                        Quests: {chapter.related_quests.join(', ')}
+                                      </div>
+                                    )}
                                   </div>
-                                )}
+                                ))}
                               </div>
-                            ))}
-                          </div>
+                            )}
+                          </>
                         )}
                       </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
 
@@ -1421,7 +1832,8 @@ export default function ProjectDetailPage() {
                   </div>
                 )}
               </div>
-            ))}
+            );
+            })}
             {outlines.length === 0 && (
               <div className="bg-green-50 border-2 border-green-200 rounded-lg p-6 text-center">
                 <div className="text-green-600 text-4xl mb-3">📚</div>
