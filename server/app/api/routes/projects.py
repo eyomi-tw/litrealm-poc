@@ -1,13 +1,15 @@
 """Project CRUD endpoints."""
 
-from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.db.base import get_db
 from app.models.user import User
 from app.models.project import Project
+from app.models.chapter import Chapter
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse
 from app.utils.auth import get_current_active_user
 from app.cache.utils import (
@@ -232,3 +234,85 @@ async def delete_project(
     # Invalidate all project-related caches
     invalidate_project_related_caches(project_id)
     delete_project_cache(project_id, current_user.id)
+
+
+@router.post("/{project_id}/verify", status_code=status.HTTP_200_OK)
+async def verify_project(
+    project_id: str,
+    min_total_words: int = Query(default=40000, description="Minimum total words for the book"),
+    target_total_words: Optional[int] = Query(default=None, description="Target total word count"),
+    min_chapter_words: int = Query(default=500, description="Minimum words per chapter"),
+    current_user: User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Verify project meets book-level requirements (40K minimum word count, etc.).
+
+    Args:
+        project_id: Project ID
+        min_total_words: Minimum total words for book (default: 40,000)
+        target_total_words: Optional target total word count
+        min_chapter_words: Minimum words per chapter
+        current_user: Current authenticated user
+        db: Database session
+
+    Returns:
+        Project verification results with overall score and individual agent results
+
+    Raises:
+        HTTPException: If project not found or user doesn't have access
+    """
+    from app.agents.project_verification import ProjectVerificationOrchestrator
+
+    # Verify project exists and user has access
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found"
+        )
+
+    if project.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to access this project"
+        )
+
+    # Get all chapters for the project
+    result = await db.execute(
+        select(Chapter)
+        .where(Chapter.project_id == project_id)
+        .order_by(Chapter.order)
+    )
+    chapters = result.scalars().all()
+
+    # Build project data dict
+    project_data = {
+        "id": project.id,
+        "title": project.title,
+        "chapters": [
+            {
+                "id": ch.id,
+                "title": ch.title,
+                "content": ch.content,
+                "order": ch.order,
+                "word_count": ch.word_count
+            }
+            for ch in chapters
+        ]
+    }
+
+    # Run verification
+    orchestrator = ProjectVerificationOrchestrator()
+    verification_results = orchestrator.verify_project(
+        project_data=project_data,
+        min_total_words=min_total_words,
+        target_total_words=target_total_words,
+        min_chapter_words=min_chapter_words
+    )
+
+    return verification_results

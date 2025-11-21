@@ -35,9 +35,9 @@ MODEL_CATALOG: Dict[str, ModelConfig] = {
     # ========================================================================
 
     # Claude Sonnet 4.5 (Latest - January 2025) - Most capable
-    "claude-sonnet-4-5-20250514": ModelConfig(
+    "claude-sonnet-4-5-20250929": ModelConfig(
         provider=LLMProvider.ANTHROPIC,
-        model_id="claude-sonnet-4-5-20250514",
+        model_id="claude-sonnet-4-5-20250929",
         max_tokens=8000,  # Safe limit (supports up to 8192)
         supports_system_prompt=True,
         cost_per_1k_input_tokens=0.003,  # Same pricing as 3.5 Sonnet
@@ -435,9 +435,9 @@ def create_llm_client(
 # Default: Best balance of quality and cost (using latest Claude Sonnet 4.5)
 DEFAULT_AGENT_CONFIG = AgentModelConfig(
     generation_model="claude-3-5-haiku-20241022",  # Fast, affordable initial generation
-    refinement_model="claude-sonnet-4-5-20250514",  # Latest, most capable refinement
+    refinement_model="claude-sonnet-4-5-20250929",  # Latest, most capable refinement
     verification_model="claude-3-5-haiku-20241022",  # Fast verification
-    content_model="claude-sonnet-4-5-20250514"  # Latest, highest quality content
+    content_model="claude-sonnet-4-5-20250929"  # Latest, highest quality content
 )
 
 # Fast: Optimized for speed and cost
@@ -450,10 +450,10 @@ FAST_AGENT_CONFIG = AgentModelConfig(
 
 # Premium: Maximum quality (Claude Sonnet 4.5 everywhere)
 PREMIUM_AGENT_CONFIG = AgentModelConfig(
-    generation_model="claude-sonnet-4-5-20250514",  # Use latest Sonnet everywhere
-    refinement_model="claude-sonnet-4-5-20250514",
-    verification_model="claude-sonnet-4-5-20250514",
-    content_model="claude-sonnet-4-5-20250514"
+    generation_model="claude-sonnet-4-5-20250929",  # Use latest Sonnet everywhere
+    refinement_model="claude-sonnet-4-5-20250929",
+    verification_model="claude-sonnet-4-5-20250929",
+    content_model="claude-sonnet-4-5-20250929"
 )
 
 # Claude 3.5: For using older Claude 3.5 Sonnet
