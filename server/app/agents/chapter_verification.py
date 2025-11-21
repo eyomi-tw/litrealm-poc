@@ -4,6 +4,7 @@ from typing import Dict, List, Any, Optional
 import re
 from app.agents.outline_verification import VerificationResult
 from app.agents.json_parser import extract_and_parse_json
+from app.utils.text import count_words
 
 
 # ============================================================================
@@ -45,8 +46,8 @@ class ContentCompletenessAgent:
             issues.append("Chapter content is empty or missing")
             score = 0.0  # Critical failure
         else:
-            # Calculate word count
-            word_count = len(content.split())
+            # Calculate word count using utility
+            word_count = count_words(content)
 
             if word_count < min_word_count:
                 issues.append(f"Word count ({word_count}) below minimum ({min_word_count})")
@@ -119,11 +120,8 @@ class WordCountValidatorAgent:
         Returns:
             VerificationResult with word count assessment
         """
-        issues = []
-        score = 1.0
-
         content = chapter_data.get("content", "")
-        actual_words = len(content.split()) if content else 0
+        actual_words = count_words(content)
 
         if target_word_count <= 0:
             # No target specified, just report actual count
@@ -143,38 +141,33 @@ class WordCountValidatorAgent:
 
         # Calculate variance
         variance_percent = ((actual_words - target_word_count) / target_word_count) * 100
-        variance_ratio = actual_words / target_word_count
+        ratio = actual_words / target_word_count
+        diff = actual_words - target_word_count
 
-        # Score based on proximity to target
-        if actual_words < target_word_count * 0.8:  # <80% of target
-            shortage = target_word_count - actual_words
-            issues.append(f"Word count ({actual_words}) is {abs(variance_percent):.1f}% below target ({target_word_count})")
-            score = 0.0  # Critical failure - significantly under
-        elif actual_words < target_word_count * 0.9:  # 80-90%
-            shortage = target_word_count - actual_words
-            issues.append(f"Word count ({actual_words}) is {shortage} words below target ({target_word_count})")
-            score = 0.7
-        elif target_word_count * 0.9 <= actual_words <= target_word_count * 1.1:  # 90-110%
-            # Perfect range
+        # Determine score and messaging based on ratio
+        # Target is absolute minimum: only passing range is 100-110% (at or above target, up to 10% over)
+        if 1.0 <= ratio <= 1.1:
+            # Acceptable range: 100-110% of target
             score = 1.0
-        elif actual_words <= target_word_count * 1.25:  # 110-125%
+            issues = []
+            suggestions = []
+        elif ratio < 1.0:
+            # Below minimum - critical failure
+            shortage = target_word_count - actual_words
+            score = 0.5
+            issues = [
+                f"Word count ({actual_words:,}) is below minimum target ({target_word_count:,}): "
+                f"{abs(variance_percent):.1f}% short"
+            ]
+            suggestions = [f"Add at least {shortage:,} words to meet minimum target"]
+        else:
+            # Above 110% - too long
             excess = actual_words - target_word_count
-            issues.append(f"Word count ({actual_words}) is {excess} words over target ({target_word_count})")
-            score = 0.9  # Acceptable but note it
-        else:  # >125%
-            excess = actual_words - target_word_count
-            issues.append(f"Word count ({actual_words}) is {abs(variance_percent):.1f}% over target ({target_word_count})")
-            score = 0.7  # Too verbose
-
-        score = max(0.0, min(1.0, score))
-
-        suggestions = []
-        if actual_words < target_word_count * 0.9:
-            needed = int(target_word_count * 0.95 - actual_words)
-            suggestions.append(f"Add approximately {needed} words to reach target range")
-        elif actual_words > target_word_count * 1.25:
-            excess = int(actual_words - target_word_count * 1.1)
-            suggestions.append(f"Consider condensing by approximately {excess} words")
+            score = 0.6
+            issues = [
+                f"Word count ({actual_words:,}) exceeds target by {variance_percent:.1f}% ({target_word_count:,})"
+            ]
+            suggestions = [f"Consider condensing by ~{excess:,} words or splitting into multiple chapters"]
 
         return VerificationResult(
             agent_name="Word Count Validator",
@@ -186,7 +179,7 @@ class WordCountValidatorAgent:
                 "actual_words": actual_words,
                 "target_words": target_word_count,
                 "variance_percent": round(variance_percent, 1),
-                "variance_ratio": round(variance_ratio, 2)
+                "ratio": round(ratio, 2)
             },
             is_critical=True  # CRITICAL: Word count targets are important
         )
@@ -199,8 +192,13 @@ class WordCountValidatorAgent:
 class OutlineAlignmentAgent:
     """Verifies chapter content follows outline summary if linked."""
 
-    @staticmethod
+    def __init__(self, llm_client=None, model_config=None):
+        """Initialize with LLM client for intelligent alignment checking."""
+        self.llm_client = llm_client
+        self.model_config = model_config
+
     def verify(
+        self,
         chapter_data: Dict[str, Any],
         outline_chapter_data: Optional[Dict[str, Any]] = None
     ) -> VerificationResult:
@@ -213,11 +211,6 @@ class OutlineAlignmentAgent:
         Returns:
             VerificationResult with alignment assessment
         """
-        issues = []
-        score = 1.0
-
-        content = chapter_data.get("content", "").lower()
-
         # If not linked to outline, skip validation
         if not outline_chapter_data:
             return VerificationResult(
@@ -230,8 +223,9 @@ class OutlineAlignmentAgent:
                 is_critical=False
             )
 
-        outline_summary = outline_chapter_data.get("summary", "").lower()
+        outline_summary = outline_chapter_data.get("summary", "")
         outline_scenes = outline_chapter_data.get("scenes", [])
+        content = chapter_data.get("content", "")
 
         if not outline_summary:
             return VerificationResult(
@@ -244,13 +238,106 @@ class OutlineAlignmentAgent:
                 is_critical=False
             )
 
-        # Extract key phrases from outline (simple approach)
-        # Look for important nouns, verbs in summary
-        summary_words = set(word for word in outline_summary.split() if len(word) > 4)
+        if not content or len(content.split()) < 100:
+            return VerificationResult(
+                agent_name="Outline Alignment",
+                passed=True,
+                score=1.0,
+                issues=["Content too short for alignment analysis"],
+                suggestions=[],
+                details={"word_count": len(content.split())},
+                is_critical=False
+            )
 
-        # Check how many key summary words appear in content
-        matched_words = sum(1 for word in summary_words if word in content)
+        # Use LLM for intelligent alignment checking if available
+        if self.llm_client and self.model_config:
+            try:
+                # Truncate content if too long (use first 4000 words)
+                content_words = content.split()
+                if len(content_words) > 4000:
+                    analysis_content = ' '.join(content_words[:4000]) + "..."
+                else:
+                    analysis_content = content
+
+                # Build scenes context
+                scenes_text = ""
+                scenes_section = ""
+                if outline_scenes:
+                    scenes_text = "\n".join([f"- {scene}" for scene in outline_scenes[:10]])
+                    scenes_section = f'OUTLINE SCENES:\n{scenes_text}\n'
+
+                scene_question = "Are the outlined scenes incorporated into the chapter?" if outline_scenes else ""
+
+                prompt = f"""Analyze how well this chapter content aligns with its outline.
+
+OUTLINE SUMMARY:
+{outline_summary}
+
+{scenes_section}
+CHAPTER CONTENT:
+{analysis_content}
+
+Evaluate alignment by checking:
+1. Does the chapter cover the main plot points from the outline summary?
+2. Are the key events and character interactions outlined actually present in the chapter?
+3. Does the chapter follow the general structure/flow described in the outline?
+4. Are any critical outline elements missing or significantly different?
+5. {scene_question}
+
+Note: Minor creative deviations are acceptable. Focus on major structural alignment.
+
+Provide your analysis in JSON format:
+{{
+  "score": 0.85,  // Alignment score from 0.0 to 1.0
+  "issues": ["issue 1", "issue 2"],  // Missing elements or major deviations
+  "suggestions": ["suggestion 1", "suggestion 2"],  // How to improve alignment
+  "analysis": "Detailed explanation of alignment",
+  "missing_elements": ["element 1", "element 2"],  // Key outline items not found in chapter
+  "covered_elements": ["element 1", "element 2"]  // Outline items successfully incorporated
+}}
+
+Respond with ONLY valid JSON."""
+
+                response = self.llm_client.generate(
+                    model_config=self.model_config,
+                    prompt=prompt,
+                    temperature=0.3,
+                    max_tokens=1500
+                )
+
+                result = extract_and_parse_json(response)
+
+                if result and "score" in result:
+                    return VerificationResult(
+                        agent_name="Outline Alignment",
+                        passed=result.get("score", 0) >= 0.7,
+                        score=result.get("score", 0),
+                        issues=result.get("issues", []),
+                        suggestions=result.get("suggestions", []),
+                        details={
+                            "linked_to_outline": True,
+                            "has_outline_summary": True,
+                            "analysis": result.get("analysis", ""),
+                            "missing_elements": result.get("missing_elements", []),
+                            "covered_elements": result.get("covered_elements", []),
+                            "scenes_total": len(outline_scenes) if outline_scenes else 0
+                        },
+                        is_critical=False
+                    )
+
+            except Exception as e:
+                # Fall through to simple validation if LLM fails
+                print(f"LLM outline alignment check failed: {e}")
+
+        # Fallback: Simple word-matching approach
+        content_lower = content.lower()
+        outline_summary_lower = outline_summary.lower()
+        summary_words = set(word for word in outline_summary_lower.split() if len(word) > 4)
+        matched_words = sum(1 for word in summary_words if word in content_lower)
         match_ratio = matched_words / len(summary_words) if summary_words else 0
+
+        issues = []
+        score = 1.0
 
         if match_ratio < 0.2:
             issues.append(f"Content has low alignment with outline summary ({match_ratio*100:.0f}% key words matched)")
@@ -260,8 +347,9 @@ class OutlineAlignmentAgent:
             score -= 0.15
 
         # Check scene coverage
+        scenes_mentioned = 0
         if outline_scenes:
-            scenes_mentioned = sum(1 for scene in outline_scenes if str(scene).lower() in content)
+            scenes_mentioned = sum(1 for scene in outline_scenes if str(scene).lower() in content_lower)
             scene_coverage = scenes_mentioned / len(outline_scenes)
 
             if scene_coverage < 0.5:
@@ -271,19 +359,17 @@ class OutlineAlignmentAgent:
                 issues.append(f"Most but not all scenes covered ({scenes_mentioned}/{len(outline_scenes)})")
                 score -= 0.1
 
-        score = max(0.0, min(1.0, score))
-
         suggestions = []
         if match_ratio < 0.4:
             suggestions.append("Review outline summary and ensure key plot points are addressed")
         if outline_scenes and scenes_mentioned < len(outline_scenes):
-            missing_scenes = [scene for scene in outline_scenes if str(scene).lower() not in content]
+            missing_scenes = [scene for scene in outline_scenes if str(scene).lower() not in content_lower]
             if missing_scenes:
                 suggestions.append(f"Consider incorporating missing scenes: {', '.join(str(s)[:50] for s in missing_scenes[:3])}")
 
         return VerificationResult(
             agent_name="Outline Alignment",
-            passed=score >= 0.7,  # Content agents require 0.7 (lenient - creative freedom)
+            passed=score >= 0.7,
             score=score,
             issues=issues,
             suggestions=suggestions,
@@ -292,17 +378,23 @@ class OutlineAlignmentAgent:
                 "has_outline_summary": True,
                 "summary_match_ratio": round(match_ratio, 2),
                 "scenes_total": len(outline_scenes) if outline_scenes else 0,
-                "scenes_mentioned": scenes_mentioned if outline_scenes else 0
+                "scenes_mentioned": scenes_mentioned if outline_scenes else 0,
+                "fallback_method": "simple_word_matching"
             },
             is_critical=False
         )
 
 
 class CharacterConsistencyAgent:
-    """Validates character usage and consistency."""
+    """Validates character usage and consistency using AI for name recognition."""
 
-    @staticmethod
+    def __init__(self, llm_client=None, model_config=None):
+        """Initialize with LLM client for intelligent name extraction."""
+        self.llm_client = llm_client
+        self.model_config = model_config
+
     def verify(
+        self,
         chapter_data: Dict[str, Any],
         project_characters: List[Dict[str, Any]]
     ) -> VerificationResult:
@@ -333,26 +425,87 @@ class CharacterConsistencyAgent:
 
         # Build character name set
         character_names = {char["name"].lower() for char in project_characters}
+        character_names_list = [char["name"] for char in project_characters]
 
-        # Extract character mentions (simple word matching)
+        # Extract character mentions (use word boundaries for accuracy)
         content_lower = content.lower()
-        mentioned_characters = {name for name in character_names if name in content_lower}
+        mentioned_characters = set()
+        for name in character_names:
+            if re.search(r'\b' + re.escape(name) + r'\b', content_lower):
+                mentioned_characters.add(name)
 
-        # Check for unknown names that might be typos
-        # Simple heuristic: capitalized words that aren't at sentence start
-        potential_names = re.findall(r'(?<=[.!?]\s)([A-Z][a-z]+)|(?<=\s)([A-Z][a-z]+)(?=\s)', content)
-        potential_names = {name[0] or name[1] for name in potential_names if name[0] or name[1]}
-        potential_names_lower = {name.lower() for name in potential_names}
+        # Use LLM to extract character/person names if available
+        unknown_names_display = []
+        print(f"DEBUG: CharacterConsistencyAgent - llm_client={self.llm_client is not None}, model_config={self.model_config is not None}")
+        if self.llm_client and self.model_config:
+            try:
+                print(f"DEBUG: Running LLM character name extraction. Known characters: {character_names_list}")
+                # Truncate content if too long (use first 3000 words)
+                content_words = content.split()
+                if len(content_words) > 3000:
+                    analysis_content = ' '.join(content_words[:3000]) + "..."
+                else:
+                    analysis_content = content
 
-        unknown_names = potential_names_lower - character_names - {
-            'i', 'the', 'a', 'an', 'and', 'but', 'or', 'for', 'nor', 'yet', 'so',
-            'he', 'she', 'it', 'they', 'we', 'you'
-        }
+                prompt = f"""Analyze this chapter excerpt and identify ALL character/person names that appear in it, even if mentioned only once.
 
-        if unknown_names and len(unknown_names) > 3:
-            # Might be using character names not in project
-            issues.append(f"Found {len(unknown_names)} capitalized names not in project character list")
-            score -= 0.2
+KNOWN PROJECT CHARACTERS:
+{', '.join(character_names_list) if character_names_list else 'None'}
+
+CHAPTER EXCERPT:
+{analysis_content}
+
+Instructions:
+1. Extract ALL names of characters, people, or sentient beings - even if they appear only once
+2. DO NOT include: locations, items, skills, spells, organizations, titles, or common words
+3. EXCLUDE the known project characters listed above
+4. Include ANY person/character name, regardless of context or whether it seems out of place
+5. Use context to distinguish between character names and other proper nouns (places, items, etc.)
+
+IMPORTANT: If you see a name like "John", "Sarah", "Mike", etc. that could be a person, include it even if it seems random or out of context. The author may have accidentally included it.
+
+Return a JSON object with this structure:
+{{
+  "unknown_character_names": ["name1", "name2", ...],
+  "explanation": "Brief explanation of which names were found"
+}}
+
+If no unknown character names are found, return an empty array."""
+
+                response = self.llm_client.generate(
+                    model_config=self.model_config,
+                    prompt=prompt,
+                    temperature=0.3,
+                    max_tokens=1000
+                )
+
+                # Extract and parse JSON from response
+                print(f"DEBUG: LLM response: {response[:500]}")
+                result = extract_and_parse_json(response)
+                print(f"DEBUG: Parsed result: {result}")
+
+                if result and "unknown_character_names" in result:
+                    unknown_names_display = result["unknown_character_names"]
+                    print(f"DEBUG: Unknown names found: {unknown_names_display}")
+
+                    if unknown_names_display:
+                        issues.append(f"Found {len(unknown_names_display)} character/person name(s) not in project: {', '.join(sorted(unknown_names_display))}")
+
+                        # Moderate scoring penalty based on number of unknown names
+                        if len(unknown_names_display) > 10:
+                            score -= 0.3
+                        elif len(unknown_names_display) > 5:
+                            score -= 0.2
+                        elif len(unknown_names_display) > 2:
+                            score -= 0.1
+
+            except Exception as e:
+                # Fallback: skip unknown name detection if LLM fails
+                issues.append(f"Character name extraction skipped (LLM error: {str(e)[:50]})")
+                score -= 0.05
+        else:
+            # No LLM available - skip unknown name detection
+            pass
 
         # Check if main characters appear
         main_characters = [char for char in project_characters if char.get("role") == "main" or char.get("importance") == "main"]
@@ -373,8 +526,11 @@ class CharacterConsistencyAgent:
         if character_names and usage_ratio < 0.3 and len(content.split()) > 1000:
             unused_chars = character_names - mentioned_characters
             suggestions.append(f"Consider incorporating more project characters: {', '.join(list(unused_chars)[:5])}")
-        if unknown_names and len(unknown_names) > 5:
-            suggestions.append(f"Review capitalized names that may need to be added to project characters")
+
+        # Provide specific suggestions for each unknown name found by LLM
+        if unknown_names_display:
+            for name in sorted(unknown_names_display)[:10]:  # Limit to first 10 suggestions
+                suggestions.append(f"'{name}': Add as a Character if this is a person/creature")
 
         return VerificationResult(
             agent_name="Character Consistency",
@@ -386,17 +542,23 @@ class CharacterConsistencyAgent:
                 "total_characters": len(character_names),
                 "mentioned_characters": len(mentioned_characters),
                 "usage_ratio": round(usage_ratio, 2),
-                "unknown_names_count": len(unknown_names)
+                "unknown_names_count": len(unknown_names_display),
+                "unknown_names": sorted(unknown_names_display) if unknown_names_display else []
             },
-            is_critical=False
+            is_critical=len(unknown_names_display) > 0  # Unknown names are critical - likely editing artifacts
         )
 
 
 class QuestProgressionAgent:
     """Validates quest references and progression."""
 
-    @staticmethod
+    def __init__(self, llm_client=None, model_config=None):
+        """Initialize with LLM client for intelligent quest analysis."""
+        self.llm_client = llm_client
+        self.model_config = model_config
+
     def verify(
+        self,
         chapter_data: Dict[str, Any],
         project_quests: List[Dict[str, Any]],
         start_snapshot: Optional[Dict[str, Any]] = None,
@@ -413,31 +575,135 @@ class QuestProgressionAgent:
         Returns:
             VerificationResult with quest progression assessment
         """
-        issues = []
-        score = 1.0
+        content = chapter_data.get("content", "")
 
-        content = chapter_data.get("content", "").lower()
+        if not content or len(content.split()) < 100:
+            return VerificationResult(
+                agent_name="Quest Progression",
+                passed=True,
+                score=1.0,
+                issues=["Content too short for quest analysis"] if content else [],
+                suggestions=["No content to analyze"] if not content else [],
+                details={"word_count": len(content.split())},
+                is_critical=False
+            )
 
-        if not content:
+        if not project_quests:
             return VerificationResult(
                 agent_name="Quest Progression",
                 passed=True,
                 score=1.0,
                 issues=[],
-                suggestions=["No content to analyze"],
-                details={},
+                suggestions=["No project quests defined"],
+                details={"total_quests": 0},
                 is_critical=False
             )
 
-        # Build quest title set
+        # Use LLM for intelligent quest progression analysis if available
+        if self.llm_client and self.model_config:
+            try:
+                # Truncate content if too long
+                content_words = content.split()
+                if len(content_words) > 4000:
+                    analysis_content = ' '.join(content_words[:4000]) + "..."
+                else:
+                    analysis_content = content
+
+                # Build project quests context
+                quests_text = "\n".join([
+                    f"- {quest['title']}: {quest.get('description', 'No description')[:150]}"
+                    for quest in project_quests[:15]
+                ])
+
+                # Build snapshot context if available
+                snapshot_context = ""
+                if start_snapshot and end_snapshot:
+                    start_quests = {q["quest_id"]: q for q in start_snapshot.get("quest_states", [])}
+                    end_quests = {q["quest_id"]: q for q in end_snapshot.get("quest_states", [])}
+
+                    quest_changes = []
+                    for quest_id, end_quest in end_quests.items():
+                        if quest_id in start_quests:
+                            start_q = start_quests[quest_id]
+                            if start_q.get("status") != end_quest.get("status"):
+                                quest_changes.append(
+                                    f"  - {end_quest.get('title', quest_id)}: "
+                                    f"{start_q.get('status')} → {end_quest.get('status')}"
+                                )
+
+                    if quest_changes:
+                        snapshot_context = f"\n\nQUEST STATUS CHANGES (from snapshots):\n" + "\n".join(quest_changes)
+
+                prompt = f"""Analyze quest references and progression in this chapter.
+
+PROJECT QUESTS:
+{quests_text}
+{snapshot_context}
+
+CHAPTER CONTENT:
+{analysis_content}
+
+Evaluate quest progression by checking:
+1. Are any project quests mentioned or progressed in the chapter?
+2. If quest status changes are shown in snapshots, does the content reflect those changes?
+3. Are there quest-like objectives mentioned that aren't in the project quest list?
+4. Do quest progressions make logical sense (no backward progression)?
+5. Are quest objectives and outcomes clear in the narrative?
+
+Provide your analysis in JSON format:
+{{
+  "score": 0.85,  // Quest progression quality from 0.0 to 1.0
+  "issues": ["issue 1", "issue 2"],  // Problems with quest handling
+  "suggestions": ["suggestion 1", "suggestion 2"],  // How to improve quest integration
+  "analysis": "Detailed explanation of quest progression",
+  "mentioned_quests": ["quest 1", "quest 2"],  // Project quests found in chapter
+  "unknown_objectives": ["objective 1"],  // Quest-like goals not in project
+  "progression_issues": ["issue 1"]  // Illogical progressions (if any)
+}}
+
+Respond with ONLY valid JSON."""
+
+                response = self.llm_client.generate(
+                    model_config=self.model_config,
+                    prompt=prompt,
+                    temperature=0.3,
+                    max_tokens=1500
+                )
+
+                result = extract_and_parse_json(response)
+
+                if result and "score" in result:
+                    return VerificationResult(
+                        agent_name="Quest Progression",
+                        passed=result.get("score", 0) >= 0.7,
+                        score=result.get("score", 0),
+                        issues=result.get("issues", []),
+                        suggestions=result.get("suggestions", []),
+                        details={
+                            "total_quests": len(project_quests),
+                            "analysis": result.get("analysis", ""),
+                            "mentioned_quests": result.get("mentioned_quests", []),
+                            "unknown_objectives": result.get("unknown_objectives", []),
+                            "progression_issues": result.get("progression_issues", []),
+                            "has_snapshots": bool(start_snapshot and end_snapshot)
+                        },
+                        is_critical=False
+                    )
+
+            except Exception as e:
+                # Fall through to simple validation if LLM fails
+                print(f"LLM quest progression check failed: {e}")
+
+        # Fallback: Simple pattern matching approach
+        content_lower = content.lower()
         quest_titles = {quest["title"].lower() for quest in project_quests}
+        mentioned_quests = {title for title in quest_titles if title in content_lower}
 
-        # Extract quest mentions
-        mentioned_quests = {title for title in quest_titles if title in content}
+        issues = []
+        score = 1.0
 
-        # Check for unknown quest references (simple heuristic)
-        # Look for phrases like "quest for", "mission to", "task of"
-        quest_patterns = re.findall(r'(?:quest|mission|task)\s+(?:for|to|of)\s+([^.!?,]+)', content, re.IGNORECASE)
+        # Check for unknown quest references
+        quest_patterns = re.findall(r'(?:quest|mission|task)\s+(?:for|to|of)\s+([^.!?,]+)', content_lower, re.IGNORECASE)
         if quest_patterns and len(quest_patterns) > len(mentioned_quests):
             issues.append(f"Content references quest-like objectives not in project quest list")
             score -= 0.1
@@ -447,20 +713,12 @@ class QuestProgressionAgent:
             start_quests = {q["quest_id"]: q for q in start_snapshot.get("quest_states", [])}
             end_quests = {q["quest_id"]: q for q in end_snapshot.get("quest_states", [])}
 
-            # Check for backward progression
             for quest_id, end_quest in end_quests.items():
                 if quest_id in start_quests:
                     start_status = start_quests[quest_id].get("status")
                     end_status = end_quest.get("status")
 
-                    # Define status progression order
-                    status_order = {
-                        "not_started": 0,
-                        "in_progress": 1,
-                        "completed": 2,
-                        "failed": 2  # Failed is terminal like completed
-                    }
-
+                    status_order = {"not_started": 0, "in_progress": 1, "completed": 2, "failed": 2}
                     start_level = status_order.get(start_status, 0)
                     end_level = status_order.get(end_status, 0)
 
@@ -468,8 +726,6 @@ class QuestProgressionAgent:
                         quest_title = end_quest.get("title", quest_id)
                         issues.append(f"Quest '{quest_title}' status went backward: {start_status} → {end_status}")
                         score -= 0.3
-
-        score = max(0.0, min(1.0, score))
 
         suggestions = []
         if mentioned_quests:
@@ -479,14 +735,15 @@ class QuestProgressionAgent:
 
         return VerificationResult(
             agent_name="Quest Progression",
-            passed=score >= 0.7,  # Content agents require 0.7 (lenient)
+            passed=score >= 0.7,
             score=score,
             issues=issues,
             suggestions=suggestions,
             details={
                 "total_quests": len(quest_titles),
                 "mentioned_quests": len(mentioned_quests),
-                "has_snapshots": bool(start_snapshot and end_snapshot)
+                "has_snapshots": bool(start_snapshot and end_snapshot),
+                "fallback_method": "simple_pattern_matching"
             },
             is_critical=False
         )
@@ -725,45 +982,98 @@ class ChapterSequenceAgent:
 # NARRATIVE QUALITY AGENTS (AI-Powered)
 # ============================================================================
 
-class ProseQualityAgent:
-    """AI-powered assessment of prose quality."""
+class BaseAIAgent:
+    """Base class for AI-powered agents to reduce code duplication."""
 
     def __init__(self, llm_client, model_config):
-        """Initialize prose quality agent.
-
-        Args:
-            llm_client: LLMClient instance
-            model_config: ModelConfig for verification model
-        """
+        """Initialize AI agent with LLM client and model config."""
         self.llm_client = llm_client
         self.model_config = model_config
 
-    def verify(self, chapter_data: Dict[str, Any]) -> VerificationResult:
-        """Analyze prose quality using AI.
+    def _analyze_with_llm(
+        self,
+        agent_name: str,
+        content: str,
+        prompt: str,
+        min_word_count: int = 100,
+        passing_score: float = 0.7,
+        is_critical: bool = False
+    ) -> VerificationResult:
+        """Generic LLM analysis method to reduce duplication.
 
         Args:
-            chapter_data: Chapter object as dictionary
+            agent_name: Name of the agent
+            content: Chapter content to analyze
+            prompt: LLM prompt for analysis
+            min_word_count: Minimum words required for analysis
+            passing_score: Minimum score to pass
+            is_critical: Whether this is a critical check
 
         Returns:
-            VerificationResult with prose quality assessment
+            VerificationResult with LLM analysis
         """
-        content = chapter_data.get("content", "")
-
-        if not content or len(content.split()) < 100:
+        if not content or len(content.split()) < min_word_count:
             return VerificationResult(
-                agent_name="Prose Quality",
+                agent_name=agent_name,
                 passed=True,
                 score=1.0,
-                issues=["Content too short for meaningful prose analysis"],
+                issues=[f"Content too short for {agent_name.lower()} analysis"],
                 suggestions=[],
                 details={"word_count": len(content.split())},
                 is_critical=False
             )
 
-        prompt = f"""Analyze the prose quality of this chapter content.
+        try:
+            # Truncate content if needed
+            content_words = content.split()
+            if len(content_words) > 4000:
+                analysis_content = ' '.join(content_words[:4000]) + "..."
+            else:
+                analysis_content = content
+
+            # Replace content placeholder in prompt
+            formatted_prompt = prompt.replace("{content}", analysis_content)
+
+            response = self.llm_client.generate(
+                model_config=self.model_config,
+                prompt=formatted_prompt,
+                temperature=0.3,
+                max_tokens=1500
+            )
+
+            result = extract_and_parse_json(response, fallback_on_error=False)
+
+            return VerificationResult(
+                agent_name=agent_name,
+                passed=result.get("score", 0) >= passing_score,
+                score=result.get("score", 0),
+                issues=result.get("issues", []),
+                suggestions=result.get("suggestions", []),
+                details={"analysis": result.get("analysis", "")},
+                is_critical=is_critical
+            )
+
+        except Exception as e:
+            return VerificationResult(
+                agent_name=agent_name,
+                passed=False,
+                score=0.0,
+                issues=[f"AI analysis failed: {str(e)}"],
+                suggestions=["Retry analysis or use manual review"],
+                details={"error": str(e)},
+                is_critical=False
+            )
+
+
+class ProseQualityAgent(BaseAIAgent):
+    """AI-powered assessment of prose quality."""
+
+    def verify(self, chapter_data: Dict[str, Any]) -> VerificationResult:
+        """Analyze prose quality using AI."""
+        prompt = """Analyze the prose quality of this chapter content.
 
 CHAPTER CONTENT:
-{content[:4000]}
+{content}
 
 Evaluate:
 1. Grammar and spelling quality
@@ -782,76 +1092,24 @@ Provide your analysis in JSON format:
 
 Respond with ONLY valid JSON."""
 
-        try:
-            result_text = self.llm_client.generate(
-                model_config=self.model_config,
-                prompt=prompt,
-                system_prompt="You are a prose quality analyzer. Respond ONLY with valid JSON."
-            )
-
-            result_data = extract_and_parse_json(result_text, fallback_on_error=False)
-
-            return VerificationResult(
-                agent_name="Prose Quality",
-                passed=result_data.get("score", 0) >= 0.7,  # Narrative agents require 0.7 (lenient, subjective)
-                score=result_data.get("score", 0),
-                issues=result_data.get("issues", []),
-                suggestions=result_data.get("suggestions", []),
-                details={"analysis": result_data.get("analysis", "")},
-                is_critical=False
-            )
-
-        except Exception as e:
-            return VerificationResult(
-                agent_name="Prose Quality",
-                passed=False,
-                score=0.0,
-                issues=[f"AI analysis failed: {str(e)}"],
-                suggestions=["Retry analysis or use manual review"],
-                details={"error": str(e)},
-                is_critical=False
-            )
+        return self._analyze_with_llm(
+            agent_name="Prose Quality",
+            content=chapter_data.get("content", ""),
+            prompt=prompt,
+            min_word_count=100,
+            passing_score=0.7
+        )
 
 
-class PacingAnalyzerAgent:
+class PacingAnalyzerAgent(BaseAIAgent):
     """AI-powered narrative pacing analysis."""
 
-    def __init__(self, llm_client, model_config):
-        """Initialize pacing analyzer agent.
-
-        Args:
-            llm_client: LLMClient instance
-            model_config: ModelConfig for verification model
-        """
-        self.llm_client = llm_client
-        self.model_config = model_config
-
     def verify(self, chapter_data: Dict[str, Any]) -> VerificationResult:
-        """Analyze narrative pacing using AI.
-
-        Args:
-            chapter_data: Chapter object as dictionary
-
-        Returns:
-            VerificationResult with pacing assessment
-        """
-        content = chapter_data.get("content", "")
-
-        if not content or len(content.split()) < 200:
-            return VerificationResult(
-                agent_name="Pacing Analyzer",
-                passed=True,
-                score=1.0,
-                issues=["Content too short for pacing analysis"],
-                suggestions=[],
-                details={"word_count": len(content.split())},
-                is_critical=False
-            )
-
-        prompt = f"""Analyze the narrative pacing of this chapter.
+        """Analyze narrative pacing using AI."""
+        prompt = """Analyze the narrative pacing of this chapter.
 
 CHAPTER CONTENT:
-{content[:4000]}
+{content}
 
 Evaluate:
 1. Does it have a clear beginning, middle, and end?
@@ -870,81 +1128,30 @@ Provide your analysis in JSON format:
 
 Respond with ONLY valid JSON."""
 
-        try:
-            result_text = self.llm_client.generate(
-                model_config=self.model_config,
-                prompt=prompt,
-                system_prompt="You are a narrative pacing analyzer. Respond ONLY with valid JSON."
-            )
-
-            result_data = extract_and_parse_json(result_text, fallback_on_error=False)
-
-            return VerificationResult(
-                agent_name="Pacing Analyzer",
-                passed=result_data.get("score", 0) >= 0.7,
-                score=result_data.get("score", 0),
-                issues=result_data.get("issues", []),
-                suggestions=result_data.get("suggestions", []),
-                details={"analysis": result_data.get("analysis", "")},
-                is_critical=False
-            )
-
-        except Exception as e:
-            return VerificationResult(
-                agent_name="Pacing Analyzer",
-                passed=False,
-                score=0.0,
-                issues=[f"AI analysis failed: {str(e)}"],
-                suggestions=["Retry analysis or use manual review"],
-                details={"error": str(e)},
-                is_critical=False
-            )
+        return self._analyze_with_llm(
+            agent_name="Pacing Analyzer",
+            content=chapter_data.get("content", ""),
+            prompt=prompt,
+            min_word_count=200,
+            passing_score=0.7
+        )
 
 
-class CharacterVoiceAgent:
+class CharacterVoiceAgent(BaseAIAgent):
     """AI-powered character voice consistency analysis."""
-
-    def __init__(self, llm_client, model_config):
-        """Initialize character voice agent.
-
-        Args:
-            llm_client: LLMClient instance
-            model_config: ModelConfig for verification model
-        """
-        self.llm_client = llm_client
-        self.model_config = model_config
 
     def verify(
         self,
         chapter_data: Dict[str, Any],
         project_characters: List[Dict[str, Any]]
     ) -> VerificationResult:
-        """Analyze character voice consistency using AI.
-
-        Args:
-            chapter_data: Chapter object as dictionary
-            project_characters: List of character objects from project
-
-        Returns:
-            VerificationResult with character voice assessment
-        """
+        """Analyze character voice consistency using AI."""
         content = chapter_data.get("content", "")
-
-        if not content or len(content.split()) < 200:
-            return VerificationResult(
-                agent_name="Character Voice",
-                passed=True,
-                score=1.0,
-                issues=["Content too short for voice analysis"],
-                suggestions=[],
-                details={},
-                is_critical=False
-            )
 
         # Build character context
         char_context = "\n".join([
             f"- {char['name']}: {char.get('description', 'No description')[:200]}"
-            for char in project_characters[:10]  # Limit to top 10
+            for char in project_characters[:10]
         ])
 
         prompt = f"""Analyze character voices in this chapter.
@@ -953,7 +1160,7 @@ CHARACTER DESCRIPTIONS:
 {char_context}
 
 CHAPTER CONTENT:
-{content[:4000]}
+{{content}}
 
 Evaluate:
 1. Do characters sound distinct from each other?
@@ -962,85 +1169,33 @@ Evaluate:
 4. Do characters behave according to their traits?
 
 Provide your analysis in JSON format:
-{{
+{{{{
   "score": 0.75,  // Character voice quality from 0.0 to 1.0
   "issues": ["issue 1", "issue 2"],
   "suggestions": ["suggestion 1", "suggestion 2"],
   "analysis": "Detailed character voice analysis"
-}}
+}}}}
 
 Respond with ONLY valid JSON."""
 
-        try:
-            result_text = self.llm_client.generate(
-                model_config=self.model_config,
-                prompt=prompt,
-                system_prompt="You are a character voice analyzer. Respond ONLY with valid JSON."
-            )
-
-            result_data = extract_and_parse_json(result_text, fallback_on_error=False)
-
-            return VerificationResult(
-                agent_name="Character Voice",
-                passed=result_data.get("score", 0) >= 0.7,
-                score=result_data.get("score", 0),
-                issues=result_data.get("issues", []),
-                suggestions=result_data.get("suggestions", []),
-                details={"analysis": result_data.get("analysis", "")},
-                is_critical=False
-            )
-
-        except Exception as e:
-            return VerificationResult(
-                agent_name="Character Voice",
-                passed=False,
-                score=0.0,
-                issues=[f"AI analysis failed: {str(e)}"],
-                suggestions=["Retry analysis or use manual review"],
-                details={"error": str(e)},
-                is_critical=False
-            )
+        return self._analyze_with_llm(
+            agent_name="Character Voice",
+            content=content,
+            prompt=prompt,
+            min_word_count=200,
+            passing_score=0.7
+        )
 
 
-class ShowDontTellAgent:
+class ShowDontTellAgent(BaseAIAgent):
     """AI-powered 'show don't tell' principle analysis."""
 
-    def __init__(self, llm_client, model_config):
-        """Initialize show-don't-tell agent.
-
-        Args:
-            llm_client: LLMClient instance
-            model_config: ModelConfig for verification model
-        """
-        self.llm_client = llm_client
-        self.model_config = model_config
-
     def verify(self, chapter_data: Dict[str, Any]) -> VerificationResult:
-        """Analyze show vs tell using AI.
-
-        Args:
-            chapter_data: Chapter object as dictionary
-
-        Returns:
-            VerificationResult with show-don't-tell assessment
-        """
-        content = chapter_data.get("content", "")
-
-        if not content or len(content.split()) < 200:
-            return VerificationResult(
-                agent_name="Show Don't Tell",
-                passed=True,
-                score=1.0,
-                issues=["Content too short for show/tell analysis"],
-                suggestions=[],
-                details={},
-                is_critical=False
-            )
-
-        prompt = f"""Analyze how well this chapter shows vs tells.
+        """Analyze show vs tell using AI."""
+        prompt = """Analyze how well this chapter shows vs tells.
 
 CHAPTER CONTENT:
-{content[:4000]}
+{content}
 
 Evaluate:
 1. Are emotions shown through actions/dialogue vs stated?
@@ -1060,35 +1215,13 @@ Provide your analysis in JSON format:
 
 Respond with ONLY valid JSON."""
 
-        try:
-            result_text = self.llm_client.generate(
-                model_config=self.model_config,
-                prompt=prompt,
-                system_prompt="You are a 'show don't tell' analyzer. Respond ONLY with valid JSON."
-            )
-
-            result_data = extract_and_parse_json(result_text, fallback_on_error=False)
-
-            return VerificationResult(
-                agent_name="Show Don't Tell",
-                passed=result_data.get("score", 0) >= 0.7,
-                score=result_data.get("score", 0),
-                issues=result_data.get("issues", []),
-                suggestions=result_data.get("suggestions", []),
-                details={"analysis": result_data.get("analysis", "")},
-                is_critical=False
-            )
-
-        except Exception as e:
-            return VerificationResult(
-                agent_name="Show Don't Tell",
-                passed=False,
-                score=0.0,
-                issues=[f"AI analysis failed: {str(e)}"],
-                suggestions=["Retry analysis or use manual review"],
-                details={"error": str(e)},
-                is_critical=False
-            )
+        return self._analyze_with_llm(
+            agent_name="Show Don't Tell",
+            content=chapter_data.get("content", ""),
+            prompt=prompt,
+            min_word_count=200,
+            passing_score=0.7
+        )
 
 
 # ============================================================================
@@ -1265,6 +1398,44 @@ class ChapterVerificationOrchestrator:
         if target_word_count and target_word_count > 0:
             results.append(WordCountValidatorAgent.verify(chapter_data, target_word_count))
 
+        # Run quick validation for genre-specific issues
+        from app.utils.quick_validation import QuickValidator
+        genre = project_data.get("genre", "LitRPG")
+        quick_validator = QuickValidator(genre=genre)
+        quick_result = quick_validator.validate(
+            content=chapter_data.get("content", ""),
+            title=chapter_data.get("title", "")
+        )
+
+        # Convert quick validation to VerificationResult format
+        if not quick_result["valid"] or quick_result.get("warnings") or quick_result.get("errors"):
+            issues = []
+            suggestions = []
+
+            for error in quick_result.get("errors", []):
+                issues.append(error.get("message", str(error)))
+                if error.get("suggestion"):
+                    suggestions.append(error["suggestion"])
+
+            for warning in quick_result.get("warnings", []):
+                issues.append(warning.get("message", str(warning)))
+                if warning.get("suggestion"):
+                    suggestions.append(warning["suggestion"])
+
+            score = 1.0 if not quick_result.get("errors") else 0.5
+            score -= len(quick_result.get("warnings", [])) * 0.1
+            score = max(0.0, min(1.0, score))
+
+            results.append(VerificationResult(
+                agent_name="Genre Consistency",
+                passed=quick_result["valid"] and len(quick_result.get("warnings", [])) == 0,
+                score=score,
+                issues=issues,
+                suggestions=suggestions,
+                details=quick_result,
+                is_critical=len(quick_result.get("errors", [])) > 0
+            ))
+
         # Run content quality agents
         outline_chapter_data = None
         if chapter_data.get("outline_id") and "outline" in project_data:
@@ -1282,10 +1453,12 @@ class ChapterVerificationOrchestrator:
                                     outline_chapter_data = ch
                                     break
 
-        results.append(OutlineAlignmentAgent.verify(chapter_data, outline_chapter_data))
+        outline_agent = OutlineAlignmentAgent(self.llm_client, self.verification_model)
+        results.append(outline_agent.verify(chapter_data, outline_chapter_data))
 
         if "characters" in project_data:
-            results.append(CharacterConsistencyAgent.verify(
+            char_agent = CharacterConsistencyAgent(self.llm_client, self.verification_model)
+            results.append(char_agent.verify(
                 chapter_data,
                 project_data["characters"]
             ))
@@ -1301,7 +1474,8 @@ class ChapterVerificationOrchestrator:
                     end_snapshot = snapshot
 
         if "quests" in project_data:
-            results.append(QuestProgressionAgent.verify(
+            quest_agent = QuestProgressionAgent(self.llm_client, self.verification_model)
+            results.append(quest_agent.verify(
                 chapter_data,
                 project_data["quests"],
                 start_snapshot,
@@ -1361,6 +1535,45 @@ class ChapterVerificationOrchestrator:
 
         # Calculate overall score
         overall_result = ChapterScoringAgent.calculate_overall_score(results)
+
+        # Debug: print all agents with their issues
+        print("\n=== VERIFICATION RESULTS DEBUG ===")
+        failed_results = [r for r in results if not r.passed]
+        passed_with_issues = [r for r in results if r.passed and r.issues]
+
+        # Print ALL agent scores
+        print("\nAll Agent Scores:")
+        for r in results:
+            print(f"  {r.agent_name}: {r.score}")
+
+        # Calculate and compare both averages
+        simple_average = sum(r.score for r in results) / len(results) if results else 0.0
+        weighted_score = overall_result.score
+        print(f"\nSimple Average (Summary): {simple_average:.3f} ({simple_average*100:.1f}%)")
+        print(f"Weighted Score (Overall): {weighted_score:.3f} ({weighted_score*100:.1f}%)")
+        print(f"Difference: {abs(simple_average - weighted_score):.3f}")
+
+        print(f"\nTotal agents: {len(results)}")
+        print(f"Passed agents: {sum(1 for r in results if r.passed)}")
+        print(f"Failed agents: {len(failed_results)}")
+        print(f"Passed agents with issues: {len(passed_with_issues)}")
+
+        for r in failed_results:
+            print(f"\nFailed Agent: {r.agent_name}")
+            print(f"  Passed: {r.passed}")
+            print(f"  Score: {r.score}")
+            print(f"  Is Critical: {r.is_critical}")
+            print(f"  Issues: {r.issues}")
+            print(f"  Suggestions: {r.suggestions}")
+
+        for r in passed_with_issues:
+            print(f"\nPassed Agent (with issues): {r.agent_name}")
+            print(f"  Passed: {r.passed}")
+            print(f"  Score: {r.score}")
+            print(f"  Is Critical: {r.is_critical}")
+            print(f"  Issues: {r.issues}")
+            print(f"  Suggestions: {r.suggestions}")
+        print("=== END DEBUG ===\n")
 
         return {
             "overall": overall_result.to_dict(),
